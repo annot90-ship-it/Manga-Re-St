@@ -15,16 +15,7 @@ function configureWebRequest(browserSession) {
       callback({ requestHeaders: { ...details.requestHeaders, 'User-Agent': CHROME_WINDOWS_USER_AGENT } });
     }
   );
-  browserSession.webRequest.onHeadersReceived(
-    { urls: ['http://*/*', 'https://*/*'] },
-    (details, callback) => {
-      const responseHeaders = { ...details.responseHeaders };
-      for (const header of Object.keys(responseHeaders)) {
-        if (['x-frame-options', 'content-security-policy', 'content-security-policy-report-only'].includes(header.toLowerCase())) delete responseHeaders[header];
-      }
-      callback({ responseHeaders });
-    }
-  );
+
 }
 
 function configureBrowserSession() {

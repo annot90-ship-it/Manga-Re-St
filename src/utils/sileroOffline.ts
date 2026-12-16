@@ -285,7 +285,6 @@ async function fetchSileroAsset(
 }
 
 async function ensureSileroBundle(
-  signal?: AbortSignal,
   onProgress?: (info: SileroProgressInfo) => void
 ): Promise<SileroBundle> {
   if (loadedBundle) return loadedBundle;
@@ -322,19 +321,19 @@ async function ensureSileroBundle(
     const [ort, ngramsBlob, exceptionsBlob, ngramOnnxBlob, acousticBlob, vocoderBlob] =
       await Promise.all([
         getOrt(),
-        fetchSileroAsset('ngrams.json', 100_000, signal, (l, t) =>
+        fetchSileroAsset('ngrams.json', 100_000, undefined, (l, t) =>
           emitProgress('ngrams.json', l, t)
         ),
-        fetchSileroAsset('exceptions.json', 50_000, signal, (l, t) =>
+        fetchSileroAsset('exceptions.json', 50_000, undefined, (l, t) =>
           emitProgress('exceptions.json', l, t)
         ),
-        fetchSileroAsset('ngram_core.onnx', 1_000_000, signal, (l, t) =>
+        fetchSileroAsset('ngram_core.onnx', 1_000_000, undefined, (l, t) =>
           emitProgress('ngram_core.onnx', l, t)
         ),
-        fetchSileroAsset('acoustic_v5_ru.onnx', 5_000_000, signal, (l, t) =>
+        fetchSileroAsset('acoustic_v5_ru.onnx', 5_000_000, undefined, (l, t) =>
           emitProgress('acoustic_v5_ru.onnx', l, t)
         ),
-        fetchSileroAsset('vocoder_v5_ru.onnx', 10_000_000, signal, (l, t) =>
+        fetchSileroAsset('vocoder_v5_ru.onnx', 10_000_000, undefined, (l, t) =>
           emitProgress('vocoder_v5_ru.onnx', l, t)
         ),
       ]);
@@ -382,7 +381,7 @@ async function ensureSileroBundle(
 export async function warmUpSilero(
   onProgress?: (info: SileroProgressInfo) => void
 ): Promise<void> {
-  await ensureSileroBundle(undefined, onProgress).catch(() => null);
+  await ensureSileroBundle(onProgress).catch(() => null);
 }
 
 // ---------- Russian Text Normalization (Abbreviations + Numbers + Stray Latin) ----------
@@ -1366,6 +1365,19 @@ function buildProsodyArrays(params: {
   return { dursRate, pitchCoefs };
 }
 
+function waitForAbort<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
+  if (!signal) return promise;
+  if (signal.aborted) return Promise.reject(new DOMException('Aborted', 'AbortError'));
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => reject(new DOMException('Aborted', 'AbortError'));
+    signal.addEventListener('abort', onAbort, { once: true });
+    promise.then(
+      (value) => { signal.removeEventListener('abort', onAbort); resolve(value); },
+      (error) => { signal.removeEventListener('abort', onAbort); reject(error); }
+    );
+  });
+}
+
 export async function synthesizeOfflineSileroWav(params: {
   speaker?: SileroSpeakerId;
   text: string;
@@ -1391,6 +1403,7 @@ export async function synthesizeOfflineSileroWav(params: {
     onDownloadProgress,
   } = params;
 
+  if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
   const normalized = normalizeTextForSilero(text);
   const cacheKey = `${speaker}:${emotion}:${expressiveMode ? 1 : 0}:${speed.toFixed(2)}:${pitchFactor.toFixed(2)}:${expressiveness.toFixed(2)}:${pauseMs}:${normalized}`;
 
@@ -1399,14 +1412,14 @@ export async function synthesizeOfflineSileroWav(params: {
 
   const existingTask = inFlightSyntheses.get(cacheKey);
   if (existingTask) {
-    const res = await existingTask;
+    const res = await waitForAbort(existingTask, signal);
     return res.slice(0);
   }
 
   const task = (async () => {
     const [ort, bundle] = await Promise.all([
       getOrt(),
-      ensureSileroBundle(signal, onDownloadProgress),
+      ensureSileroBundle(onDownloadProgress),
     ]);
 
     const segments = splitIntoExpressiveSegments(normalized, expressiveMode);
@@ -1414,10 +1427,6 @@ export async function synthesizeOfflineSileroWav(params: {
     const pauseFactor = Math.max(0.4, Math.min(2.6, pauseMs / 180));
 
     for (const seg of segments) {
-      if (signal?.aborted) {
-        throw new DOMException('Aborted', 'AbortError');
-      }
-
       const stressed = await applyRussianStress(seg.text, bundle);
       const tokenIds = tokenizeStressedText(stressed);
       if (tokenIds.length <= 2) continue;
@@ -1488,5 +1497,5 @@ export async function synthesizeOfflineSileroWav(params: {
   });
 
   inFlightSyntheses.set(cacheKey, task);
-  return task;
+  return waitForAbort(task, signal);
 }

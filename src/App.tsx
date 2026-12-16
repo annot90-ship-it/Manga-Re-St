@@ -386,9 +386,10 @@ export function App() {
 
   const handleAddCapturedPageToLibrary = (params: {
     title: string;
-    imageSrc: string;
+    blob: Blob;
     sourceUrl?: string;
   }) => {
+    const imageSrc = URL.createObjectURL(params.blob);
     const id = `captured-series-${Date.now()}`;
     const series: ComicSeries = {
       id,
@@ -403,7 +404,7 @@ export function App() {
         {
           id: `page-${Date.now()}`,
           title: params.title,
-          imageSrc: params.imageSrc,
+          imageSrc,
           caption: params.sourceUrl || 'Захвачено из браузерного режима',
         },
       ],
@@ -415,10 +416,9 @@ export function App() {
   };
 
   const handleOpenSavedImageInReader = (item: SavedMediaItem) => {
-    const url = URL.createObjectURL(item.blob);
     handleAddCapturedPageToLibrary({
       title: item.title,
-      imageSrc: url,
+      blob: item.blob,
       sourceUrl: item.sourceUrl,
     });
   };

@@ -65,7 +65,7 @@ interface BrowserWorkspaceProps {
   onSaveMediaItem: (item: SavedMediaItem) => Promise<void>;
   onAddCapturedPageToLibrary: (params: {
     title: string;
-    imageSrc: string;
+    blob: Blob;
     sourceUrl?: string;
   }) => void;
 }
@@ -161,6 +161,8 @@ export const BrowserWorkspace: React.FC<BrowserWorkspaceProps> = ({
   const snipOverlayRef = useRef<HTMLDivElement | null>(null);
   const modalImgRef = useRef<HTMLImageElement | null>(null);
   const exportAbortRef = useRef<AbortController | null>(null);
+  const assetAbortRef = useRef<AbortController | null>(null);
+  const assetRequestIdRef = useRef(0);
   const capturedPreviewUrlRef = useRef<string | null>(null);
   const localVideoUrlRef = useRef<string | null>(null);
   const screenStreamRef = useRef<MediaStream | null>(null);
@@ -186,6 +188,7 @@ export const BrowserWorkspace: React.FC<BrowserWorkspaceProps> = ({
     return () => {
       stopAllSpeech();
       exportAbortRef.current?.abort();
+      assetAbortRef.current?.abort();
       if (capturedPreviewUrlRef.current) {
         URL.revokeObjectURL(capturedPreviewUrlRef.current);
         capturedPreviewUrlRef.current = null;
@@ -200,11 +203,16 @@ export const BrowserWorkspace: React.FC<BrowserWorkspaceProps> = ({
   }, []);
 
   const fetchExtractedAssets = async (targetUrl: string) => {
+    const requestId = ++assetRequestIdRef.current;
+    assetAbortRef.current?.abort();
+    const controller = new AbortController();
+    assetAbortRef.current = controller;
     setIsLoadingPage(true);
     setPageError(null);
     try {
       const res = await fetch(
-        `/api/browser/fetch?url=${encodeURIComponent(targetUrl)}`
+        `/api/browser/fetch?url=${encodeURIComponent(targetUrl)}`,
+        { signal: controller.signal }
       );
       const data = (await res.json()) as {
         title?: string;
@@ -212,18 +220,19 @@ export const BrowserWorkspace: React.FC<BrowserWorkspaceProps> = ({
         videos?: ExtractedVideoItem[];
         error?: string;
       };
-      if (!res.ok) {
-        throw new Error(data.error || 'Не удалось извлечь содержимое страницы.');
-      }
+      if (!res.ok) throw new Error(data.error || 'Не удалось извлечь содержимое страницы.');
+      if (requestId !== assetRequestIdRef.current) return;
       setPageTitle(data.title || targetUrl);
       setExtractedImages(data.images || []);
       setExtractedVideos(data.videos || []);
     } catch (err: unknown) {
-      setPageError(
-        err instanceof Error ? err.message : 'Ошибка загрузки веб-страницы.'
-      );
+      if (controller.signal.aborted || requestId !== assetRequestIdRef.current) return;
+      setPageError(err instanceof Error ? err.message : 'Ошибка загрузки веб-страницы.');
     } finally {
-      setIsLoadingPage(false);
+      if (requestId === assetRequestIdRef.current) {
+        setIsLoadingPage(false);
+        if (assetAbortRef.current === controller) assetAbortRef.current = null;
+      }
     }
   };
 
@@ -249,7 +258,6 @@ export const BrowserWorkspace: React.FC<BrowserWorkspaceProps> = ({
       setHistory(next);
       setHistoryIdx(next.length - 1);
     }
-    void fetchExtractedAssets(normalized);
   };
 
   useEffect(() => {
@@ -421,8 +429,9 @@ export const BrowserWorkspace: React.FC<BrowserWorkspaceProps> = ({
       setActiveUrl(nextUrl);
       setUrlInput(nextUrl);
       const currentHistory = historyRef.current;
-      if (currentHistory[currentHistory.length - 1] !== nextUrl) {
-        const next = [...currentHistory.slice(0, historyIdxRef.current + 1), nextUrl];
+      const currentIndex = historyIdxRef.current;
+      if (currentHistory[currentIndex] !== nextUrl) {
+        const next = [...currentHistory.slice(0, currentIndex + 1), nextUrl];
         historyRef.current = next;
         historyIdxRef.current = next.length - 1;
         setHistory(next);
@@ -896,11 +905,13 @@ export const BrowserWorkspace: React.FC<BrowserWorkspaceProps> = ({
               type="button"
               onClick={() => {
                 if (capturedPreviewUrl) {
-                  onAddCapturedPageToLibrary({
-                    title: capturedTitle,
-                    imageSrc: capturedPreviewUrl,
-                    sourceUrl: activeUrl,
-                  });
+                  if (capturedBlob) {
+                    onAddCapturedPageToLibrary({
+                      title: capturedTitle,
+                      blob: capturedBlob,
+                      sourceUrl: activeUrl,
+                    });
+                  }
                 }
               }}
               className="flex w-full items-center justify-center gap-1.5 rounded-lg border border-[#E5E0D8] bg-[#FAF8F5] px-3 py-1.5 text-[11px] font-medium text-[#4A453F] hover:bg-[#EBE6DC] dark:border-[#23262F] dark:bg-[#0D0E12] dark:text-[#D1D5DB]"

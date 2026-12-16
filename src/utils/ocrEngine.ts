@@ -51,7 +51,7 @@ function drawSourceRegion(
 // Persistent hot Tesseract worker pool per language
 const workerPool = new Map<string, Promise<Worker>>();
 const workerQueue = new Map<string, Promise<unknown>>();
-let activeProgressCb: ((status: string, progress: number) => void) | null = null;
+const activeProgressCallbacks = new Map<string, ((status: string, progress: number) => void) | null>();
 
 async function getHotOcrWorker(lang: string): Promise<Worker> {
   const existing = workerPool.get(lang);
@@ -61,14 +61,15 @@ async function getHotOcrWorker(lang: string): Promise<Worker> {
   const task = createWorker(lang, 1, {
     ...(isBundledLang ? { langPath: '/tessdata' } : {}),
     logger: (m) => {
-      if (!activeProgressCb) return;
+      const progressCb = activeProgressCallbacks.get(lang);
+      if (!progressCb) return;
       if (m.status === 'recognizing text') {
-        activeProgressCb(
+        progressCb(
           'Распознавание текста в облачках...',
           0.35 + m.progress * 0.55
         );
       } else if (m.status.includes('loading')) {
-        activeProgressCb('Загрузка языковой модели OCR...', 0.2);
+        progressCb('Загрузка языковой модели OCR...', 0.2);
       }
     },
   }).catch((err) => {
@@ -80,22 +81,30 @@ async function getHotOcrWorker(lang: string): Promise<Worker> {
   return task;
 }
 
-function enqueueOcrTask<T>(lang: string, fn: (worker: Worker) => Promise<T>): Promise<T> {
+function enqueueOcrTask<T>(
+  lang: string,
+  fn: (worker: Worker) => Promise<T>,
+  onProgress?: (status: string, progress: number) => void
+): Promise<T> {
   const prev = workerQueue.get(lang) || Promise.resolve();
   const next = prev
     .catch(() => {})
     .then(async () => {
-      const worker = await getHotOcrWorker(lang);
+      activeProgressCallbacks.set(lang, onProgress ?? null);
       try {
-        return await fn(worker);
-      } catch (err) {
-        // Evict broken worker if WASM crashed; otherwise reuse
-        const msg = err instanceof Error ? err.message : '';
-        if (/terminate|worker|crash|memory/i.test(msg)) {
-          workerPool.delete(lang);
-          void worker.terminate().catch(() => {});
+        const worker = await getHotOcrWorker(lang);
+        try {
+          return await fn(worker);
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : '';
+          if (/terminate|worker|crash|memory|timeout/i.test(msg)) {
+            workerPool.delete(lang);
+            void worker.terminate().catch(() => {});
+          }
+          throw err;
         }
-        throw err;
+      } finally {
+        activeProgressCallbacks.delete(lang);
       }
     });
   workerQueue.set(lang, next);
@@ -1122,8 +1131,6 @@ export async function runComicOcr(params: {
     onProgress?.('Подготовка OCR движка...', 0.15);
 
     const extracted = await enqueueOcrTask(activeLang, async (worker) => {
-      activeProgressCb = onProgress ?? null;
-      try {
         const timeoutPromise = (ms: number) =>
           new Promise<never>((_, reject) =>
             setTimeout(() => reject(new Error('OCR timeout')), ms)
@@ -1368,10 +1375,7 @@ export async function runComicOcr(params: {
 
         await worker.setParameters({ tessedit_pageseg_mode: PSM.AUTO });
         return allBoxes;
-      } finally {
-        activeProgressCb = null;
-      }
-    });
+    }, onProgress);
 
     rawBoxes = extracted;
   } catch {

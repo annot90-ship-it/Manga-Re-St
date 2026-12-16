@@ -1,4 +1,5 @@
 import * as cheerio from 'cheerio';
+import dns from 'node:dns/promises';
 import express from 'express';
 import type { Request, Response } from 'express';
 import fs from 'node:fs';
@@ -72,26 +73,35 @@ async function ensureLocalModelFile(
 }
 
 function isPrivateOrBlockedHost(hostname: string): boolean {
-  const lower = hostname.toLowerCase();
+  const lower = hostname.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.$/, '');
   if (
-    lower === 'localhost' ||
-    lower === '0.0.0.0' ||
-    lower.endsWith('.local') ||
-    lower.endsWith('.internal')
-  ) {
-    return true;
+    lower === 'localhost' || lower === '0.0.0.0' ||
+    lower.endsWith('.local') || lower.endsWith('.internal')
+  ) return true;
+
+  if (lower.startsWith('::ffff:')) {
+    const mapped = lower.slice(7);
+    if (net.isIP(mapped) === 4) return isPrivateOrBlockedHost(mapped);
   }
+
   const ipType = net.isIP(lower);
   if (ipType === 4) {
-    const parts = lower.split('.').map(Number);
-    if (parts[0] === 127 || parts[0] === 10 || parts[0] === 0) return true;
-    if (parts[0] === 169 && parts[1] === 254) return true;
-    if (parts[0] === 192 && parts[1] === 168) return true;
-    if (parts[0] === 172 && parts[1] >= 16 && parts[1] <= 31) return true;
+    const p = lower.split('.').map(Number);
+    if (
+      p[0] === 0 || p[0] === 10 || p[0] === 127 || p[0] >= 224 ||
+      (p[0] === 169 && p[1] === 254) ||
+      (p[0] === 172 && p[1] >= 16 && p[1] <= 31) ||
+      (p[0] === 192 && (p[1] === 168 || p[1] === 0)) ||
+      (p[0] === 100 && p[1] >= 64 && p[1] <= 127) ||
+      (p[0] === 198 && (p[1] === 18 || p[1] === 19 || p[1] === 51)) ||
+      (p[0] === 203 && p[1] === 0 && p[2] === 113)
+    ) return true;
   } else if (ipType === 6) {
-    if (lower === '::1' || lower.startsWith('fe80:') || lower.startsWith('fc') || lower.startsWith('fd')) {
-      return true;
-    }
+    if (
+      lower === '::' || lower === '::1' || lower.startsWith('fe80:') ||
+      lower.startsWith('fc') || lower.startsWith('fd') ||
+      lower.startsWith('ff') || lower.startsWith('2001:db8:')
+    ) return true;
   }
   return false;
 }
@@ -109,6 +119,28 @@ function validateExternalUrl(rawUrl: string): URL {
     throw new Error('Локальные и внутренние адреса сети заблокированы.');
   }
   return parsed;
+}
+
+async function fetchExternalUrl(rawUrl: string, init: RequestInit = {}): Promise<Response> {
+  let current = validateExternalUrl(rawUrl);
+  for (let redirects = 0; redirects <= 5; redirects += 1) {
+    const hostname = current.hostname.replace(/^\[|\]$/g, '');
+    const addresses = net.isIP(hostname)
+      ? [{ address: hostname }]
+      : await dns.lookup(hostname, { all: true, verbatim: true });
+    if (!addresses.length || addresses.some(({ address }) => isPrivateOrBlockedHost(address))) {
+      throw new Error('Адрес разрешается в локальную или зарезервированную сеть и заблокирован.');
+    }
+
+    const response = await fetch(current.href, { ...init, redirect: 'manual' });
+    if (![301, 302, 303, 307, 308].includes(response.status)) return response;
+    const location = response.headers.get('location');
+    if (!location) return response;
+    await response.body?.cancel().catch(() => undefined);
+    if (redirects === 5) throw new Error('Слишком много перенаправлений при загрузке внешней страницы.');
+    current = validateExternalUrl(new URL(location, current).href);
+  }
+  throw new Error('Не удалось безопасно загрузить внешний адрес.');
 }
 
 function toProxiedAssetUrl(
@@ -523,8 +555,7 @@ async function startServer() {
     }
 
     try {
-      const response = await fetch(parsed.href, {
-        redirect: 'follow',
+      const response = await fetchExternalUrl(parsed.href, {
         headers: {
           'User-Agent': BROWSER_USER_AGENT,
           Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
@@ -673,8 +704,7 @@ async function startServer() {
     }
 
     try {
-      const response = await fetch(parsed.href, {
-        redirect: 'follow',
+      const response = await fetchExternalUrl(parsed.href, {
         signal: AbortSignal.timeout(15000),
         headers: {
           'User-Agent': BROWSER_USER_AGENT,
@@ -1007,8 +1037,7 @@ async function startServer() {
     }
 
     try {
-      const response = await fetch(parsed.href, {
-        redirect: 'follow',
+      const response = await fetchExternalUrl(parsed.href, {
         headers: {
           'User-Agent': BROWSER_USER_AGENT,
           Referer: refererHeader,
@@ -1048,8 +1077,8 @@ async function startServer() {
   }
 
   const port = Number(process.env.PORT) || 3000;
-  app.listen(port, '0.0.0.0', () => {
-    console.log(`MangaReader Studio server listening on http://0.0.0.0:${port}`);
+  app.listen(port, '127.0.0.1', () => {
+    console.log(`MangaReader Studio server listening on http://127.0.0.1:${port}`);
   });
 }
 

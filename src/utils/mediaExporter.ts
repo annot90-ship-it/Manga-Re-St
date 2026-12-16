@@ -522,25 +522,25 @@ export async function exportNarratedVideoWebm(params: {
     if (ev.data && ev.data.size > 0) chunks.push(ev.data);
   };
 
-  const stoppedPromise = new Promise<Blob>((resolve) => {
-    recorder.onstop = () => {
-      resolve(new Blob(chunks, { type: mimeType }));
-    };
+  const stoppedPromise = new Promise<Blob>((resolve, reject) => {
+    recorder.onstop = () => resolve(new Blob(chunks, { type: mimeType }));
+    recorder.onerror = () => reject(new Error('Ошибка записи видео WEBM.'));
   });
+  void stoppedPromise.catch(() => {});
 
   const startTimeMs = performance.now();
   let currentBlock: OcrGroupedBlock | null = segments[0]?.block ?? null;
   let rafId = 0;
+  let activeSource: AudioBufferSourceNode | null = null;
 
   const paintLoop = () => {
     drawFrame(currentBlock);
     rafId = window.requestAnimationFrame(paintLoop);
   };
 
-  recorder.start(250);
-  paintLoop();
-
   try {
+    recorder.start(250);
+    paintLoop();
     for (let i = 0; i < segments.length; i++) {
       if (params.signal?.aborted) throw new DOMException('Aborted', 'AbortError');
       const seg = segments[i];
@@ -551,24 +551,57 @@ export async function exportNarratedVideoWebm(params: {
       );
 
       const src = audioCtx.createBufferSource();
+      activeSource = src;
       src.buffer = seg.buffer;
       src.connect(dest);
-      await new Promise<void>((resolve) => {
-        src.onended = () => resolve();
-        src.start();
+      await new Promise<void>((resolve, reject) => {
+        let settled = false;
+        const cleanup = () => params.signal?.removeEventListener('abort', onAbort);
+        const onAbort = () => {
+          if (settled) return;
+          settled = true;
+          cleanup();
+          try { src.stop(); } catch { /* already stopped */ }
+          reject(new DOMException('Aborted', 'AbortError'));
+        };
+        params.signal?.addEventListener('abort', onAbort, { once: true });
+        src.onended = () => {
+          if (settled) return;
+          settled = true;
+          cleanup();
+          resolve();
+        };
+        if (params.signal?.aborted) onAbort();
+        else src.start();
       });
+      activeSource = null;
 
-      await new Promise<void>((resolve) =>
-        window.setTimeout(resolve, seg.pauseMs)
-      );
+      await new Promise<void>((resolve, reject) => {
+        let settled = false;
+        const timer = window.setTimeout(() => {
+          if (settled) return;
+          settled = true;
+          params.signal?.removeEventListener('abort', onAbort);
+          resolve();
+        }, seg.pauseMs);
+        const onAbort = () => {
+          if (settled) return;
+          settled = true;
+          window.clearTimeout(timer);
+          params.signal?.removeEventListener('abort', onAbort);
+          reject(new DOMException('Aborted', 'AbortError'));
+        };
+        params.signal?.addEventListener('abort', onAbort, { once: true });
+        if (params.signal?.aborted) onAbort();
+      });
     }
   } finally {
     window.cancelAnimationFrame(rafId);
-    if (recorder.state !== 'inactive') {
-      recorder.stop();
+    if (activeSource) {
+      try { activeSource.stop(); } catch { /* already stopped */ }
     }
-    canvasStream.getTracks().forEach((t) => t.stop());
-    dest.stream.getTracks().forEach((t) => t.stop());
+    if (recorder.state !== 'inactive') recorder.stop();
+    combinedStream.getTracks().forEach((track) => track.stop());
     await audioCtx.close().catch(() => {});
   }
 
