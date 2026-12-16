@@ -1,6 +1,11 @@
 import type { SpeakerGender } from './voiceAi';
 
-export type VoiceSourceId = 'baya' | 'kseniya' | 'eugene' | 'aidar' | 'xenia';
+export type VoiceSourceId =
+  | 'baya'
+  | 'kseniya'
+  | 'eugene'
+  | 'aidar'
+  | 'xenia';
 
 export interface VoiceRoleProfile {
   /** Fixed speaker ID in the local Silero v5 RU model */
@@ -24,9 +29,36 @@ export interface VoiceRoleProfile {
 export type VoiceProfilesMap = Record<SpeakerGender, VoiceRoleProfile>;
 
 export const DEFAULT_VOICE_PROFILES: VoiceProfilesMap = {
-  female: { source: 'baya', speed: 1.01, pitch: 1.05, bassDb: 0.8, airDb: 1.4, expressiveness: 0.74, pauseMs: 170, roomMixPct: 5 },
-  male: { source: 'eugene', speed: 1.0, pitch: 1.0, bassDb: 2.2, airDb: 0.6, expressiveness: 0.72, pauseMs: 180, roomMixPct: 6 },
-  neutral: { source: 'xenia', speed: 0.94, pitch: 0.95, bassDb: 3.8, airDb: -1.5, expressiveness: 0.68, pauseMs: 280, roomMixPct: 8 },
+  female: {
+    source: 'baya',
+    speed: 1.01,
+    pitch: 1.05,
+    bassDb: 0.8,
+    airDb: 1.4,
+    expressiveness: 0.74,
+    pauseMs: 170,
+    roomMixPct: 5,
+  },
+  male: {
+    source: 'eugene',
+    speed: 1.0,
+    pitch: 1.0,
+    bassDb: 2.2,
+    airDb: 0.6,
+    expressiveness: 0.72,
+    pauseMs: 180,
+    roomMixPct: 6,
+  },
+  neutral: {
+    source: 'xenia',
+    speed: 0.94,
+    pitch: 0.95,
+    bassDb: 3.8,
+    airDb: -1.5,
+    expressiveness: 0.68,
+    pauseMs: 280,
+    roomMixPct: 8,
+  },
 };
 
 export interface VoiceRoleMetaInfo {
@@ -37,9 +69,25 @@ export interface VoiceRoleMetaInfo {
 }
 
 export const VOICE_ROLE_META: VoiceRoleMetaInfo[] = [
-  { gender: 'female', title: 'Женский голос', subtitle: 'Silero v5 RU · Baya / Ksenia', sampleText: 'Ты опоздал на пятнадцать минут! Я уже подумала, что ты не придёшь.' },
-  { gender: 'male', title: 'Мужской голос', subtitle: 'Silero v5 RU · Eugene / Aidar', sampleText: 'Дорогу перекрыли у самой башни... Пришлось прорываться через нижний квартал!' },
-  { gender: 'neutral', title: 'Рассказчик', subtitle: 'Silero v5 RU · Xenia', sampleText: 'Глава четырнадцатая. За пять минут до заката над древним городом сгустились сумерки.' },
+  {
+    gender: 'female',
+    title: 'Женский голос',
+    subtitle: 'Silero v5 RU · Baya / Ksenia',
+    sampleText: 'Ты опоздал на пятнадцать минут! Я уже подумала, что ты не придёшь.',
+  },
+  {
+    gender: 'male',
+    title: 'Мужской голос',
+    subtitle: 'Silero v5 RU · Eugene / Aidar',
+    sampleText: 'Дорогу перекрыли у самой башни... Пришлось прорываться через нижний квартал!',
+  },
+  {
+    gender: 'neutral',
+    title: 'Рассказчик',
+    subtitle: 'Silero v5 RU · Xenia',
+    sampleText:
+      'Глава четырнадцатая. За пять минут до заката над древним городом сгустились сумерки.',
+  },
 ];
 
 export const VOICE_SOURCE_OPTIONS: { value: VoiceSourceId; label: string }[] = [
@@ -57,44 +105,77 @@ function clamp(val: number, min: number, max: number, fallback: number): number 
   return Number.isFinite(val) ? Math.max(min, Math.min(max, val)) : fallback;
 }
 
-function sanitizeRoleProfile(raw: (Partial<VoiceRoleProfile> & { source?: string }) | undefined, fallback: VoiceRoleProfile): VoiceRoleProfile {
+function sanitizeRoleProfile(
+  raw: (Partial<VoiceRoleProfile> & { source?: string }) | undefined,
+  fallback: VoiceRoleProfile
+): VoiceRoleProfile {
   if (!raw) return { ...fallback };
   const validSources: VoiceSourceId[] = ['baya', 'kseniya', 'eugene', 'aidar', 'xenia'];
-  const resolvedSource = validSources.includes(raw.source as VoiceSourceId) ? raw.source as VoiceSourceId : fallback.source;
+  const resolvedSource = validSources.includes(raw.source as VoiceSourceId)
+    ? (raw.source as VoiceSourceId)
+    : fallback.source;
+
   return {
     source: resolvedSource,
     speed: clamp(Number(raw.speed), 0.7, 1.4, fallback.speed),
     pitch: clamp(Number(raw.pitch), 0.78, 1.24, fallback.pitch),
     bassDb: clamp(Number(raw.bassDb), -6, 8, fallback.bassDb),
     airDb: clamp(Number(raw.airDb), -6, 6, fallback.airDb),
-    expressiveness: clamp(Number(raw.expressiveness), 0.5, 0.88, fallback.expressiveness),
+    expressiveness: clamp(
+      Number(raw.expressiveness),
+      0.5,
+      0.88,
+      fallback.expressiveness
+    ),
     pauseMs: clamp(Number(raw.pauseMs), 80, 500, fallback.pauseMs),
     roomMixPct: clamp(Number(raw.roomMixPct), 0, 20, fallback.roomMixPct),
   };
 }
 
 export function loadVoiceProfiles(): VoiceProfilesMap {
-  const defaults = (): VoiceProfilesMap => ({
-    female: { ...DEFAULT_VOICE_PROFILES.female },
-    male: { ...DEFAULT_VOICE_PROFILES.male },
-    neutral: { ...DEFAULT_VOICE_PROFILES.neutral },
-  });
-  if (typeof window === 'undefined') return defaults();
+  if (typeof window === 'undefined') {
+    return {
+      female: { ...DEFAULT_VOICE_PROFILES.female },
+      male: { ...DEFAULT_VOICE_PROFILES.male },
+      neutral: { ...DEFAULT_VOICE_PROFILES.neutral },
+    };
+  }
   try {
-    const current = window.localStorage.getItem(STORAGE_KEY);
-    const legacy = LEGACY_STORAGE_KEYS.map((key) => window.localStorage.getItem(key)).find(Boolean);
-    const raw = current || legacy;
-    if (!raw) return defaults();
-    const parsed = JSON.parse(raw) as Partial<VoiceProfilesMap>;
+    const v3Str = window.localStorage.getItem(STORAGE_KEY);
+    if (v3Str) {
+      const parsed = JSON.parse(v3Str) as Partial<VoiceProfilesMap>;
+      return {
+        female: sanitizeRoleProfile(parsed.female, DEFAULT_VOICE_PROFILES.female),
+        male: sanitizeRoleProfile(parsed.male, DEFAULT_VOICE_PROFILES.male),
+        neutral: sanitizeRoleProfile(parsed.neutral, DEFAULT_VOICE_PROFILES.neutral),
+      };
+    }
+
+    const legacyStr =
+      window.localStorage.getItem(LEGACY_STORAGE_KEYS[0]) ||
+      window.localStorage.getItem(LEGACY_STORAGE_KEYS[1]);
+    if (!legacyStr) {
+      return {
+        female: { ...DEFAULT_VOICE_PROFILES.female },
+        male: { ...DEFAULT_VOICE_PROFILES.male },
+        neutral: { ...DEFAULT_VOICE_PROFILES.neutral },
+      };
+    }
+    const parsed = JSON.parse(legacyStr) as Partial<VoiceProfilesMap>;
+    const migratedFemale = sanitizeRoleProfile(parsed.female, DEFAULT_VOICE_PROFILES.female);
     const migrated: VoiceProfilesMap = {
-      female: sanitizeRoleProfile(parsed.female, DEFAULT_VOICE_PROFILES.female),
+      female: migratedFemale,
       male: sanitizeRoleProfile(parsed.male, DEFAULT_VOICE_PROFILES.male),
       neutral: sanitizeRoleProfile(parsed.neutral, DEFAULT_VOICE_PROFILES.neutral),
     };
     window.localStorage.setItem(STORAGE_KEY, JSON.stringify(migrated));
     return migrated;
   } catch {
-    return defaults();
+    return {
+      female: { ...DEFAULT_VOICE_PROFILES.female },
+      male: { ...DEFAULT_VOICE_PROFILES.male },
+      neutral: { ...DEFAULT_VOICE_PROFILES.neutral },
+    };
   }
 }
 

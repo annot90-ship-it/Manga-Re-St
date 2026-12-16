@@ -384,7 +384,7 @@ export function speakBlocks(params: {
 
     if (!synthEntry) {
       onError?.(
-        'Локальные офлайн-модели (Silero / Silero) поддерживают русский, английский и китайский текст.'
+        'Офлайн-движок Silero поддерживает только русский язык.'
       );
       onFinish?.();
       return;
