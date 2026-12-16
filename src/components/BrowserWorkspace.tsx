@@ -229,9 +229,7 @@ export const BrowserWorkspace: React.FC<BrowserWorkspaceProps> = ({
     const targetUrl = normalized === 'demo://manga' ? new URL('/api/browser/demo-manga', window.location.href).href : normalized;
     webviewRef.current?.loadURL(targetUrl);
     setBookmarkEditorOpen(false);
-    if (subMode === 'bookmarks') {
-      setSubMode('webpage');
-    }
+    if (subMode !== 'webpage') setSubMode('webpage');
     if (pushHistory) {
       const next = [...history.slice(0, historyIdx + 1), normalized];
       setHistory(next);
@@ -397,6 +395,7 @@ export const BrowserWorkspace: React.FC<BrowserWorkspaceProps> = ({
   };
 
   useEffect(() => {
+    if (subMode !== 'webpage') return;
     const view = webviewRef.current;
     if (!view) return;
     const onStart = () => setWebviewLoading(true);
@@ -436,7 +435,7 @@ export const BrowserWorkspace: React.FC<BrowserWorkspaceProps> = ({
       view.removeEventListener('page-title-updated', onTitle);
       view.removeEventListener('did-fail-load', onFailure);
     };
-  }, [historyIdx]);
+  }, [historyIdx, subMode]);
 
   useEffect(() => {
     if (subMode !== 'webpage') return;
