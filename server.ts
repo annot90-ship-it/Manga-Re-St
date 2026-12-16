@@ -93,16 +93,18 @@ function isPrivateOrBlockedHost(hostname: string): boolean {
       p[0] === 0 || p[0] === 10 || p[0] === 127 || p[0] >= 224 ||
       (p[0] === 169 && p[1] === 254) ||
       (p[0] === 172 && p[1] >= 16 && p[1] <= 31) ||
-      (p[0] === 192 && (p[1] === 168 || p[1] === 0)) ||
+      (p[0] === 192 && (p[1] === 168 || (p[1] === 0 && (p[2] === 0 || p[2] === 2)))) ||
       (p[0] === 100 && p[1] >= 64 && p[1] <= 127) ||
       (p[0] === 198 && (p[1] === 18 || p[1] === 19 || p[1] === 51)) ||
       (p[0] === 203 && p[1] === 0 && p[2] === 113)
     ) return true;
   } else if (ipType === 6) {
     if (
-      lower === '::' || lower === '::1' || lower.startsWith('fe80:') ||
+      lower === '::' || lower === '::1' || /^fe[89ab]/.test(lower) ||
       lower.startsWith('fc') || lower.startsWith('fd') ||
-      lower.startsWith('ff') || lower.startsWith('2001:db8:')
+      lower.startsWith('ff') || lower.startsWith('2001:db8:') ||
+      lower.startsWith('2001:0:') || lower.startsWith('2002:') ||
+      lower.startsWith('3fff:')
     ) return true;
   }
   return false;
