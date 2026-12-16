@@ -30,8 +30,6 @@ export const DEMO_SERIES: ComicSeries[] = [
             defaultText: '19:42. За пять минут до отключения седьмого сектора Сеула.',
             textByLang: {
               rus: '19:42. За пять минут до отключения седьмого сектора Сеула.',
-              kor: '19:42. 서울 7구역 정전 5분 전.',
-              eng: '19:42. Five minutes before Sector 7 goes dark.',
             },
             tailDirection: 'none',
           },
@@ -47,8 +45,6 @@ export const DEMO_SERIES: ComicSeries[] = [
             defaultText: 'Ты опоздал на пятнадцать минут! Я думала, ты уже не придёшь.',
             textByLang: {
               rus: 'Ты опоздал на пятнадцать минут! Я думала, ты уже не придёшь.',
-              kor: '또 15분이나 늦었잖아! 안 올 줄 알았어.',
-              eng: 'You are fifteen minutes late! I thought you were not coming.',
             },
             tailDirection: 'bottom-right',
           },
@@ -64,8 +60,6 @@ export const DEMO_SERIES: ComicSeries[] = [
             defaultText: 'Смотри вниз... Башни уже погасили маяки. Пора уходить с крыши.',
             textByLang: {
               rus: 'Смотри вниз... Башни уже погасили маяки. Пора уходить с крыши.',
-              kor: '아래를 봐... 타워 불빛이 벌써 꺼졌어. 내려가야 해.',
-              eng: 'Look below... The towers already cut their beacons. We have to go.',
             },
             tailDirection: 'bottom-right',
           },
@@ -90,8 +84,6 @@ export const DEMO_SERIES: ComicSeries[] = [
             defaultText: 'Ключ от архива у меня. Никто не узнает, что мы были здесь.',
             textByLang: {
               rus: 'Ключ от архива у меня. Никто не узнает, что мы были здесь.',
-              kor: '보관소 열쇠는 내가 챙겼어. 아무도 모를 거야.',
-              eng: 'I have the archive key. No one will know we were here.',
             },
             tailDirection: 'bottom-right',
           },
@@ -107,8 +99,6 @@ export const DEMO_SERIES: ComicSeries[] = [
             defaultText: 'Хорошо. Тогда идём через подземный переход, пока не начался дождь.',
             textByLang: {
               rus: 'Хорошо. Тогда идём через подземный переход, пока не начался дождь.',
-              kor: '좋아. 비 오기 전에 지하 통로로 가자.',
-              eng: 'Alright. Let us take the underpass before the rain starts.',
             },
             tailDirection: 'top-left',
           },
@@ -145,8 +135,6 @@ export const DEMO_SERIES: ComicSeries[] = [
             defaultText: 'Шаг в сторону — и ты проиграл. В этом додзё не прощают даже секунды сомнения!',
             textByLang: {
               rus: 'Шаг в сторону — и ты проиграл. В этом додзё не прощают даже секунды сомнения!',
-              jpn: '一歩でも迷えば敗北だ。この道場では一瞬の隙も許されない！',
-              eng: 'One hesitant step and you lose. In this dojo, even a second of doubt is fatal!',
             },
             tailDirection: 'none',
           },
@@ -162,8 +150,6 @@ export const DEMO_SERIES: ComicSeries[] = [
             defaultText: 'Не двигайся! Ты оставил левый фланг открытым!',
             textByLang: {
               rus: 'Не двигайся! Ты оставил левый фланг открытым!',
-              jpn: '動くな！左の隙が見えているぞ！',
-              eng: 'Do not move! You left your left flank wide open!',
             },
             tailDirection: 'bottom-right',
           },
@@ -179,8 +165,6 @@ export const DEMO_SERIES: ComicSeries[] = [
             defaultText: 'Я знала, что он атакует первым. Пора перехватить клинок!',
             textByLang: {
               rus: 'Я знала, что он атакует первым. Пора перехватить клинок!',
-              jpn: '先に仕掛けてくると分かっていたわ。今こそ受け止める！',
-              eng: 'I knew he would strike first. Now is my moment to counter!',
             },
             tailDirection: 'none',
           },
@@ -205,8 +189,6 @@ export const DEMO_SERIES: ComicSeries[] = [
             defaultText: 'Быстрая реакция... Но выдержишь ли ты второй удар?',
             textByLang: {
               rus: 'Быстрая реакция... Но выдержишь ли ты второй удар?',
-              jpn: '速い反応だな…だが二撃目を防げるか？',
-              eng: 'Fast reflex... But can you withstand the second strike?',
             },
             tailDirection: 'bottom-left',
           },
@@ -222,8 +204,6 @@ export const DEMO_SERIES: ComicSeries[] = [
             defaultText: 'Третьего удара не будет. Поединок окончен!',
             textByLang: {
               rus: 'Третьего удара не будет. Поединок окончен!',
-              jpn: '三撃目は必要ないわ。勝負はここまでよ！',
-              eng: 'There will be no third strike. This duel is over!',
             },
             tailDirection: 'top-left',
           },
@@ -240,7 +220,7 @@ export const DEMO_SERIES: ComicSeries[] = [
     direction: 'ltr',
     defaultLang: 'rus',
     description:
-      'Цветная фэнтези-маньхуа (сянься). Показывает аккуратное отделение реплик от яркого золотого фона и поддержку китайского языка.',
+      'Русский перевод цветной фэнтези-маньхуа (сянься), проверка распознавания текста на ярком золотом фоне.',
     pages: [
       {
         id: 'jade-1',
@@ -260,8 +240,6 @@ export const DEMO_SERIES: ComicSeries[] = [
             defaultText: 'Пик Нефритовой Зари. Врата Дворца открываются лишь раз в сто лет.',
             textByLang: {
               rus: 'Пик Нефритовой Зари. Врата Дворца открываются лишь раз в сто лет.',
-              chi_sim: '碧霞峰。天宫之门每百年才开启一次。',
-              eng: 'Jade Dawn Peak. The Palace gates open once every century.',
             },
             tailDirection: 'none',
           },
@@ -277,8 +255,6 @@ export const DEMO_SERIES: ComicSeries[] = [
             defaultText: 'Слышишь звон цитры? Старейшина уже ждёт нас за золотым туманом.',
             textByLang: {
               rus: 'Слышишь звон цитры? Старейшина уже ждёт нас за золотым туманом.',
-              chi_sim: '听见琴声了吗？长老已在金雾之后等候。',
-              eng: 'Hear the guqin? The Elder awaits us beyond the golden mist.',
             },
             tailDirection: 'bottom-left',
           },
@@ -294,8 +270,6 @@ export const DEMO_SERIES: ComicSeries[] = [
             defaultText: 'Я готова. Ступай первым, я прикрою путь с воздуха.',
             textByLang: {
               rus: 'Я готова. Ступай первым, я прикрою путь с воздуха.',
-              chi_sim: '我准备好了。你先走，我在空中护法。',
-              eng: 'I am ready. Lead the way, I will guard the sky path.',
             },
             tailDirection: 'top-left',
           },
@@ -320,8 +294,6 @@ export const DEMO_SERIES: ComicSeries[] = [
             defaultText: 'Нефритовая струна дрожит... Здесь запечатана древняя формация!',
             textByLang: {
               rus: 'Нефритовая струна дрожит... Здесь запечатана древняя формация!',
-              chi_sim: '玉弦在震动……这里封印着上古阵法！',
-              eng: 'The jade string trembles... An ancient formation is sealed here!',
             },
             tailDirection: 'bottom-right',
           },
@@ -337,8 +309,6 @@ export const DEMO_SERIES: ComicSeries[] = [
             defaultText: 'Тогда сыграй аккорд пробуждения — мы прорвём печать вместе.',
             textByLang: {
               rus: 'Тогда сыграй аккорд пробуждения — мы прорвём печать вместе.',
-              chi_sim: '那就奏响觉醒之音——我们一起破开封印。',
-              eng: 'Then strike the awakening chord — we break the seal together.',
             },
             tailDirection: 'top-left',
           },

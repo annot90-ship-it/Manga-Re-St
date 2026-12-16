@@ -1,6 +1,6 @@
 import type { EmotionTone } from './voiceAi';
 
-export type SileroSpeakerId = 'xenia';
+export type SileroSpeakerId = 'aidar' | 'baya' | 'kseniya' | 'eugene' | 'xenia';
 
 export interface SileroProgressInfo {
   voiceId: string;
@@ -45,7 +45,13 @@ interface OrtModule {
 }
 
 const SILERO_SAMPLE_RATE = 48000;
-const SILERO_XENIA_SPEAKER_ID = 4n;
+const SILERO_SPEAKER_IDS: Record<SileroSpeakerId, bigint> = {
+  aidar: 0n,
+  baya: 1n,
+  kseniya: 2n,
+  eugene: 3n,
+  xenia: 4n,
+};
 const UNK_NGRAM_ID = 126521;
 
 const SILERO_SYMBOLS = [
@@ -306,7 +312,7 @@ async function ensureSileroBundle(
         Object.values(totalByFile).reduce((a, b) => a + b, 0)
       );
       onProgress({
-        voiceId: 'Ксения (Silero v5)',
+        voiceId: 'Silero v5 RU',
         percent: Math.min(100, Math.round((sumLoaded / sumTotal) * 100)),
         loadedMb: +(sumLoaded / (1024 * 1024)).toFixed(1),
         totalMb: +(sumTotal / (1024 * 1024)).toFixed(1),
@@ -1435,7 +1441,7 @@ export async function synthesizeOfflineSileroWav(params: {
         ),
         speaker_ids: new ort.Tensor(
           'int64',
-          BigInt64Array.from([SILERO_XENIA_SPEAKER_ID]),
+          BigInt64Array.from([SILERO_SPEAKER_IDS[speaker]]),
           [1]
         ),
         durs_rate: new ort.Tensor('float32', dursRate, [1, n]),

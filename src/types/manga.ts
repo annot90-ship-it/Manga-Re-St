@@ -4,7 +4,7 @@ export type AppTab = 'browser' | 'reader' | 'saved' | 'settings';
 
 export type ComicOrigin = 'manhwa' | 'manga' | 'manhua' | 'custom';
 export type ReadingDirection = 'vertical' | 'rtl' | 'ltr';
-export type OcrLanguage = 'rus' | 'eng' | 'kor' | 'jpn' | 'chi_sim';
+export type OcrLanguage = 'rus';
 export type VoiceMode = 'auto' | 'female' | 'male';
 export type PipelineMode = 'fixed' | 'legacy';
 export type ContrastMode = 'normal' | 'legacy178' | 'adaptive';
@@ -97,7 +97,7 @@ export interface AiAuditFinding {
   id: string;
   number: string;
   title: string;
-  category: 'OCR и языки' | 'Порядок чтения' | 'Piper TTS' | 'Потоки и UI';
+  category: 'OCR и языки' | 'Порядок чтения' | 'Silero TTS' | 'Потоки и UI';
   severity: 'Критическая' | 'Высокая' | 'Средняя';
   location: string;
   summary: string;

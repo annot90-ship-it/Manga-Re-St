@@ -55,7 +55,7 @@ export const VoiceTuningPanels: React.FC<VoiceTuningPanelsProps> = ({
             id="voice-tuning-heading"
             className="font-editorial text-2xl font-semibold tracking-tight text-[#181615] dark:text-[#F2EFE9]"
           >
-            Единая система 3 голосов (Piper VITS · Ирина, Дмитрий, Руслан)
+            Единая система трёх голосов Silero v5 RU
           </h2>
           <p className="mt-1 text-xs leading-relaxed text-[#6B655E] dark:text-[#9CA3AF]">
             Все три роли работают на одном быстром встроенном движке; темп, высота тона, бас, мягкость и паузы настраиваются раздельно.

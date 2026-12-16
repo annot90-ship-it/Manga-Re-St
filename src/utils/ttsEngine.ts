@@ -1,14 +1,9 @@
 import type { OcrLanguage, VoiceMode } from '../types/manga';
 import {
-  getLowMemoryMode,
-  resolvePiperVoiceForText,
-  synthesizeOfflinePiperWav,
-  type PiperProgressInfo,
-  type PiperVoiceId,
-} from './piperOffline';
-import {
   synthesizeOfflineSileroWav,
   type SileroProgressInfo,
+  type SileroSpeakerId,
+  warmUpSilero,
 } from './sileroOffline';
 import type { EmotionTone, SpeakerGender } from './voiceAi';
 import {
@@ -17,7 +12,7 @@ import {
   type VoiceRoleProfile,
 } from './voiceProfiles';
 
-export type TtsProgressInfo = PiperProgressInfo | SileroProgressInfo;
+export type TtsProgressInfo = SileroProgressInfo;
 
 let activeSpeechSession = 0;
 let activePauseTimer: number | null = null;
@@ -150,17 +145,17 @@ async function playWavBufferWithTimbre(params: {
 
   const source = ctx.createBufferSource();
   source.buffer = decoded;
-  // Silero applies duration & pitch natively inside acoustic_v5_ru; Piper compensates via playbackRate
-  const combinedRate = isSilero ? 1.0 : rate * profile.speed * profile.pitch;
+  // Silero applies duration & pitch natively inside acoustic_v5_ru.
+  const combinedRate = 1.0;
   source.playbackRate.value = Math.max(0.65, Math.min(1.65, combinedRate));
   activeBufferSource = source;
 
-  // 1. De-harsh filter (full -2.4 dB for Piper 22 kHz, gentle -0.8 dB for Silero 48 kHz)
+  // 1. Gentle de-harsh filter for Silero 48 kHz
   const deHarsh = ctx.createBiquadFilter();
   deHarsh.type = 'peaking';
   deHarsh.frequency.value = 3150;
   deHarsh.Q.value = 1.4;
-  deHarsh.gain.value = isSilero ? -0.8 : -2.4;
+  deHarsh.gain.value = -0.8;
 
   // 2. User-tunable vocal bass warmth & high-frequency air/softness EQ
   const bodyEq = ctx.createBiquadFilter();
@@ -237,31 +232,16 @@ async function playWavBufferWithTimbre(params: {
   });
 }
 
-export type ResolvedNeuralRoute =
-  | { kind: 'silero'; speaker: 'xenia'; cacheTag: string }
-  | { kind: 'piper'; voiceId: PiperVoiceId; cacheTag: string };
+export type ResolvedNeuralRoute = { kind: 'silero'; speaker: SileroSpeakerId; cacheTag: string };
 
 export function resolveNeuralRoute(
   text: string,
-  gender: SpeakerGender,
-  lang: OcrLanguage,
+  _gender: SpeakerGender,
+  _lang: OcrLanguage,
   profile: VoiceRoleProfile
 ): ResolvedNeuralRoute | null {
-  const hasCyrillicOrRus = /[а-яёА-ЯЁ]/.test(text) || lang === 'rus';
-
-  if (hasCyrillicOrRus) {
-    if (profile.source === 'silero-xenia') {
-      return { kind: 'silero', speaker: 'xenia', cacheTag: 'silero-xenia' };
-    }
-    return { kind: 'piper', voiceId: profile.source, cacheTag: profile.source };
-  }
-
-  const fallbackPiper = resolvePiperVoiceForText(text, gender, lang);
-  if (fallbackPiper) {
-    return { kind: 'piper', voiceId: fallbackPiper, cacheTag: fallbackPiper };
-  }
-
-  return null;
+  if (!text.trim()) return null;
+  return { kind: 'silero', speaker: profile.source, cacheTag: `silero-${profile.source}` };
 }
 
 export async function synthesizeBlockWav(params: {
@@ -290,36 +270,15 @@ export async function synthesizeBlockWav(params: {
   const route = resolveNeuralRoute(text, gender, lang, profile);
   if (!route) {
     throw new Error(
-      'Локальные офлайн-модели (Silero / Piper) поддерживают русский, английский и китайский текст.'
+      'Офлайн-движок Silero поддерживает только русский язык.'
     );
   }
 
-  const wavBuffer =
-    route.kind === 'silero'
-      ? await synthesizeOfflineSileroWav({
-          speaker: route.speaker,
-          text,
-          emotion,
-          expressiveMode,
-          speed: rate * profile.speed,
-          pitchFactor: profile.pitch,
-          expressiveness: profile.expressiveness,
-          pauseMs: profile.pauseMs,
-          signal,
-          onDownloadProgress,
-        })
-      : await synthesizeOfflinePiperWav({
-          voiceId: route.voiceId,
-          text,
-          gender,
-          emotion,
-          expressiveMode,
-          pitchFactor: profile.pitch,
-          expressiveness: profile.expressiveness,
-          pauseMs: profile.pauseMs,
-          signal,
-          onDownloadProgress,
-        });
+  const wavBuffer = await synthesizeOfflineSileroWav({
+    speaker: route.speaker, text, emotion, expressiveMode, speed: rate * profile.speed,
+    pitchFactor: profile.pitch, expressiveness: profile.expressiveness, pauseMs: profile.pauseMs,
+    signal, onDownloadProgress,
+  });
 
   return { route, wavBuffer };
 }
@@ -397,32 +356,11 @@ export function speakBlocks(params: {
         }
       };
 
-      const task =
-        route.kind === 'silero'
-          ? synthesizeOfflineSileroWav({
-              speaker: route.speaker,
-              text: b.text,
-              emotion: b.emotion || 'calm',
-              expressiveMode,
-              speed: rate * profile.speed,
-              pitchFactor: profile.pitch,
-              expressiveness: profile.expressiveness,
-              pauseMs: profile.pauseMs,
-              signal: controller.signal,
-              onDownloadProgress: progressCb,
-            })
-          : synthesizeOfflinePiperWav({
-              voiceId: route.voiceId,
-              text: b.text,
-              gender: targetGender,
-              emotion: b.emotion || 'calm',
-              expressiveMode,
-              pitchFactor: profile.pitch,
-              expressiveness: profile.expressiveness,
-              pauseMs: profile.pauseMs,
-              signal: controller.signal,
-              onDownloadProgress: progressCb,
-            });
+      const task = synthesizeOfflineSileroWav({
+        speaker: route.speaker, text: b.text, emotion: b.emotion || 'calm', expressiveMode,
+        speed: rate * profile.speed, pitchFactor: profile.pitch, expressiveness: profile.expressiveness,
+        pauseMs: profile.pauseMs, signal: controller.signal, onDownloadProgress: progressCb,
+      });
 
       wavCacheMap.set(idx, task);
     }
@@ -446,7 +384,7 @@ export function speakBlocks(params: {
 
     if (!synthEntry) {
       onError?.(
-        'Локальные офлайн-модели (Silero / Piper) поддерживают русский, английский и китайский текст.'
+        'Локальные офлайн-модели (Silero / Silero) поддерживают русский, английский и китайский текст.'
       );
       onFinish?.();
       return;
@@ -461,7 +399,7 @@ export function speakBlocks(params: {
       onDownloadProgress?.(null);
       onSynthesizing?.(null);
 
-      // Seamless prefetching across Silero (female) and Piper (male/narrator)
+      // Prefetch the next block using the same loaded Silero model.
       if (idx + 1 < blocks.length) {
         const nextBlock = blocks[idx + 1];
         const nextGender = resolveTargetGender(nextBlock.gender);
@@ -472,14 +410,7 @@ export function speakBlocks(params: {
           lang,
           nextProfile
         );
-        if (
-          nextRoute &&
-          (!getLowMemoryMode() ||
-            nextRoute.cacheTag === synthEntry.route.cacheTag ||
-            nextRoute.kind === 'silero')
-        ) {
-          void synthesizeBlock(idx + 1)?.promise.catch(() => {});
-        }
+        if (nextRoute) void synthesizeBlock(idx + 1)?.promise.catch(() => {});
       }
 
       onBlockStart?.(block.id);
@@ -659,60 +590,12 @@ export async function warmUpAllVoices(params: {
   lastWarmedSignature = sig;
 
   const task = (async () => {
-    const { warmUpPiperVoices } = await import('./piperOffline');
-
-    const piperVoicesToWarm: PiperVoiceId[] = [];
-    let needsSilero = false;
-    for (const gender of ['female', 'male', 'neutral'] as const) {
-      const src = voiceProfiles[gender]?.source;
-      if (!src) continue;
-      if (src === 'silero-xenia') {
-        needsSilero = true;
-      } else {
-        piperVoicesToWarm.push(src);
-      }
-    }
-    if (piperVoicesToWarm.length === 0 && !needsSilero) {
-      piperVoicesToWarm.push(
-        'ru_RU-irina-medium',
-        'ru_RU-dmitri-medium',
-        'ru_RU-ruslan-medium'
-      );
-    }
-
-    onProgress?.('Инициализация встроенного движка голосов...', 10);
-
-    const tasks: Promise<unknown>[] = [];
-    if (needsSilero) {
-      tasks.push(
-        import('./sileroOffline').then(({ warmUpSilero }) =>
-          warmUpSilero((info) => {
-            onProgress?.(
-              `Подготовка голоса ${info.voiceId}...`,
-              Math.max(10, Math.round(info.percent * 0.5))
-            );
-          })
-        )
-      );
-    }
-
-    if (piperVoicesToWarm.length > 0) {
-      tasks.push(
-        warmUpPiperVoices(piperVoicesToWarm, (info) => {
-          const base = needsSilero ? 50 : 12;
-          const span = 100 - base;
-          onProgress?.(
-            `Подготовка голосов Piper (${info.voiceId})...`,
-            Math.min(99, base + Math.round((info.percent / 100) * span))
-          );
-        })
-      );
-    }
-
-    await Promise.all(tasks);
-
+    onProgress?.('Инициализация Silero v5 RU...', 10);
+    await warmUpSilero((info) => {
+      onProgress?.('Подготовка Silero v5 RU...', Math.max(10, Math.round(info.percent * 0.9)));
+    });
     voicesReadyFlag = true;
-    onProgress?.('Все голоса готовы в памяти', 100);
+    onProgress?.('Все голоса Silero готовы в памяти', 100);
   })().finally(() => {
     activeWarmupPromise = null;
   });

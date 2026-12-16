@@ -57,7 +57,7 @@ async function getHotOcrWorker(lang: string): Promise<Worker> {
   const existing = workerPool.get(lang);
   if (existing) return existing;
 
-  const isBundledLang = lang === 'rus' || lang === 'eng';
+  const isBundledLang = lang === 'rus';
   const task = createWorker(lang, 1, {
     ...(isBundledLang ? { langPath: '/tessdata' } : {}),
     logger: (m) => {
@@ -1109,15 +1109,9 @@ export async function runComicOcr(params: {
   const start = performance.now();
   const warnings: string[] = [];
 
-  if (mode === 'legacy' && lang !== 'rus') {
-    warnings.push(
-      `В старом C++ коде инициализируется только ru-RU — язык «${lang}» не распознаётся без пересборки.`
-    );
-  }
-
   let rawBoxes: RawBox[] = [];
   const hasKnownBubbles = Boolean(page.bubbles && page.bubbles.length > 0);
-  const activeLang = mode === 'legacy' ? 'rus' : lang;
+  const activeLang: OcrLanguage = 'rus';
 
   try {
     onProgress?.('Подготовка OCR движка...', 0.15);
@@ -1431,8 +1425,6 @@ const CREATIVE_SCENE_SCRIPTS: {
         defaultText: 'Тишина перед бурей всегда кажется длиннее, чем есть на самом деле.',
         textByLang: {
           rus: 'Тишина перед бурей всегда кажется длиннее, чем есть на самом деле.',
-          kor: '폭풍 전야의 고요함은 언제나 실제보다 더 길게 느껴진다.',
-          eng: 'The quiet before the storm always feels longer than it really is.',
         },
         tailDirection: 'none',
       },
@@ -1447,8 +1439,6 @@ const CREATIVE_SCENE_SCRIPTS: {
         defaultText: 'Я боялась, что ты забудешь про обещание! Ты ведь помнишь всё?',
         textByLang: {
           rus: 'Я боялась, что ты забудешь про обещание! Ты ведь помнишь всё?',
-          kor: '우리가 시작하기 전에 했던 약속, 아직 기억하고 있지?',
-          eng: 'I was afraid you would forget! Do you still remember everything?',
         },
         tailDirection: 'bottom-left',
       },
@@ -1463,8 +1453,6 @@ const CREATIVE_SCENE_SCRIPTS: {
         defaultText: 'Я всё понял ещё тогда... На этот раз я не отступлю ни на шаг.',
         textByLang: {
           rus: 'Я всё понял ещё тогда... На этот раз я не отступлю ни на шаг.',
-          kor: '기억해. 이번에는 단 한 걸음도 물러서지 않을 거야.',
-          eng: 'I understood everything back then... This time, I will not step back.',
         },
         tailDirection: 'top-left',
       },
@@ -1484,8 +1472,6 @@ const CREATIVE_SCENE_SCRIPTS: {
         defaultText: 'Не отводи взгляд! Я ждал этого поединка три года!',
         textByLang: {
           rus: 'Не отводи взгляд! Я ждал этого поединка три года!',
-          jpn: '目を逸らすな！勝敗は一瞬で決まる！',
-          eng: 'Do not look away! I waited three years for this duel!',
         },
         tailDirection: 'bottom-left',
       },
@@ -1500,8 +1486,6 @@ const CREATIVE_SCENE_SCRIPTS: {
         defaultText: 'Я готова! Покажи, на что способен твой клинок сейчас!',
         textByLang: {
           rus: 'Я готова! Покажи, на что способен твой клинок сейчас!',
-          jpn: '準備はできているわ！今のあなたの剣を見せてみなさい！',
-          eng: 'I am ready! Show me what your blade can do now!',
         },
         tailDirection: 'top-left',
       },

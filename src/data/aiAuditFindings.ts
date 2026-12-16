@@ -88,9 +88,9 @@ if (!key.empty() && NormalizePhrase(merged).find(key) == std::wstring::npos) {
     id: 'bug-gender-heuristic',
     number: '05',
     title: 'Наивный детектор пола говорящего по 11 глаголам прошедшего времени',
-    category: 'Piper TTS',
+    category: 'Silero TTS',
     severity: 'Высокая',
-    location: 'src/main.cpp · строки 133–148',
+    location: 'src/utils/voiceAi.ts',
     summary:
       'Автоопределение голоса (irina vs ruslan) ищет слова "сказала", "подумала", "улыбнулась" и т.д. Но в комиксах почти вся речь в облачках — это прямая речь от 1-го и 2-го лица без авторских слов.',
     impactOnComics:
@@ -100,30 +100,6 @@ if (!key.empty() && NormalizePhrase(merged).find(key) == std::wstring::npos) {
 };`,
     fixedCode: `// Учёт окончаний 1-го лица ("думала", "хотела", "знала", "устала", "сама"),
 // явной привязки спикера к облачку и ручного быстрого переключения по бабблу.`,
-  },
-  {
-    id: 'bug-piper-worker',
-    number: '06',
-    title: 'Ошибка импорта piper_tts, скрытый stderr и перезагрузка ONNX на каждой реплике',
-    category: 'Piper TTS',
-    severity: 'Критическая',
-    location: 'resources/tts/piper_worker.py · строки 8, 28–33, 39–40',
-    summary:
-      'Скрипт импортирует from piper_tts (хотя стандартный пакет экспортирует piper.voice / piper), глушит все ошибки в пустой буфер b"", а при переключении F ↔ M выгружает модель, вызывает gc.collect() и заново читает 60+ МБ ONNX с диска.',
-    impactOnComics:
-      'Диалог между мужским и женским персонажем вызывает многосекундные фризы на каждой реплике, а любые ошибки Python не видны из-за stderr -> NUL.',
-    brokenCode: `from piper_tts import PiperVoice, SynthesisConfig
-...
-if voice_name != name:
-    voice = None
-    gc.collect()
-    voice = PiperVoice.load(model, ...)`,
-    fixedCode: `from piper.voice import PiperVoice
-VOICES_CACHE = {} # Кэшируем обе модели (irina + ruslan) в памяти сразу
-def get_voice(name):
-    if name not in VOICES_CACHE:
-        VOICES_CACHE[name] = PiperVoice.load(...)
-    return VOICES_CACHE[name]`,
   },
   {
     id: 'bug-threading-paint',
