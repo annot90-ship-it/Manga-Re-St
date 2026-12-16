@@ -129,8 +129,8 @@ function requestPinnedAddress(
   init: RequestInit
 ): Promise<Awaited<ReturnType<typeof fetch>>> {
   return new Promise((resolve, reject) => {
-    const headers = new Headers(init.headers);
-    headers.set('Accept-Encoding', 'identity');
+    const headers = Object.fromEntries(new Headers(init.headers).entries());
+    headers['accept-encoding'] = 'identity';
     const pinnedLookup = ((
       _hostname: string,
       options: { all?: boolean } | number | undefined,
@@ -145,7 +145,7 @@ function requestPinnedAddress(
     const client = url.protocol === 'https:' ? https : http;
     const request = client.request(url, {
       method: 'GET',
-      headers: Object.fromEntries(headers.entries()),
+      headers,
       lookup: pinnedLookup,
       signal: init.signal ?? undefined,
     }, (incoming) => {
@@ -183,7 +183,18 @@ async function fetchExternalUrl(rawUrl: string, init: RequestInit = {}): Promise
       throw new Error('Адрес разрешается в локальную или зарезервированную сеть и заблокирован.');
     }
 
-    const response = await requestPinnedAddress(current, addresses[0], init);
+    let response: Awaited<ReturnType<typeof fetch>> | null = null;
+    let connectionError: unknown = null;
+    for (const address of addresses) {
+      try {
+        response = await requestPinnedAddress(current, address, init);
+        break;
+      } catch (error) {
+        connectionError = error;
+        if (init.signal?.aborted) throw error;
+      }
+    }
+    if (!response) throw connectionError ?? new Error('Не удалось подключиться к внешнему адресу.');
     if (![301, 302, 303, 307, 308].includes(response.status)) return response;
     const location = response.headers.get('location');
     if (!location) return response;
