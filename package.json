@@ -1,0 +1,87 @@
+{
+  "name": "mangareader-studio",
+  "private": true,
+  "version": "1.1.0",
+  "type": "module",
+  "main": "electron/main.cjs",
+  "scripts": {
+    "dev": "tsx server.ts",
+    "build": "vite build",
+    "prefetch-models": "node scripts/prefetch-models.mjs",
+    "build:desktop": "node scripts/prefetch-models.mjs && npm run build && esbuild server.ts --bundle --platform=node --format=esm --packages=external --outfile=server.mjs && electron-builder --win nsis --publish never",
+    "start": "node server.ts",
+    "preview": "vite preview --host 0.0.0.0 --port 3000",
+    "clean": "rm -rf dist server.mjs release",
+    "lint": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@google/genai": "^2.4.0",
+    "@tailwindcss/vite": "^4.3.3",
+    "@vitejs/plugin-react": "^6.1.1",
+    "cheerio": "^1.2.0",
+    "dotenv": "^17.2.3",
+    "express": "^4.21.2",
+    "lucide-react": "^0.546.0",
+    "onnxruntime-web": "^1.31.1",
+    "react": "^19.0.1",
+    "react-dom": "^19.0.1",
+    "tesseract.js": "^7.0.0",
+    "vite": "^8.3.0"
+  },
+  "devDependencies": {
+    "@types/express": "^4.17.21",
+    "@types/node": "^22.14.0",
+    "@types/react": "^19.3.0",
+    "@types/react-dom": "^19.3.0",
+    "autoprefixer": "^10.4.21",
+    "esbuild": "^0.25.0",
+    "tailwindcss": "^4.3.3",
+    "tsx": "^4.21.0",
+    "typescript": "^7.0.2"
+  },
+  "build": {
+    "appId": "com.mangareader.studio",
+    "productName": "MangaReader Studio",
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "dist/**/*",
+      "server.mjs",
+      "electron/main.cjs",
+      "package.json",
+      "public/ort/**/*",
+      "public/piper/**/*",
+      "public/tessdata/**/*"
+    ],
+    "extraResources": [
+      {
+        "from": ".piper-models",
+        "to": ".piper-models"
+      },
+      {
+        "from": ".silero-models",
+        "to": ".silero-models"
+      }
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "artifactName": "MangaReader-Studio-Setup-${version}.${ext}"
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true
+    },
+    "asar": false
+  }
+}

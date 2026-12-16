@@ -1,0 +1,12 @@
+node_modules/
+build/
+dist/
+release/
+server.mjs
+coverage/
+.DS_Store
+*.log
+.env*
+!.env.example
+.piper-models/*.onnx
+.silero-models/*.onnx

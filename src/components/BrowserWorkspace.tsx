@@ -1,0 +1,1340 @@
+import React, { useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
+import {
+  ArrowLeft,
+  ArrowRight,
+  BookmarkPlus,
+  Camera,
+  Crop,
+  Film,
+  Globe,
+  Images,
+  Monitor,
+  MousePointerClick,
+  Pause,
+  Play,
+  RefreshCw,
+  ScanText,
+  Square,
+  Upload,
+  Video,
+  Volume2,
+  X,
+} from 'lucide-react';
+import type {
+  AppSettings,
+  OcrGroupedBlock,
+  OcrLanguage,
+  OcrRunResult,
+  ReadingDirection,
+  SavedMediaItem,
+} from '../types/manga';
+import {
+  captureImageElementToPngBlob,
+  captureVideoFrameToPngBlob,
+  exportNarratedAudioWav,
+  exportNarratedVideoWebm,
+} from '../utils/mediaExporter';
+import { runComicOcr } from '../utils/ocrEngine';
+import { speakBlocks, stopAllSpeech, type TtsProgressInfo } from '../utils/ttsEngine';
+import type { SpeakerGender } from '../utils/voiceAi';
+import type { VoiceProfilesMap } from '../utils/voiceProfiles';
+
+interface ExtractedImageItem {
+  url: string;
+  proxiedUrl: string;
+  alt: string;
+}
+
+interface ExtractedVideoItem {
+  url: string;
+  proxiedUrl: string;
+}
+
+interface BrowserWorkspaceProps {
+  sidebarSlot: HTMLDivElement | null;
+  settings: AppSettings;
+  voiceProfiles: VoiceProfilesMap;
+  onSaveMediaItem: (item: SavedMediaItem) => Promise<void>;
+  onAddCapturedPageToLibrary: (params: {
+    title: string;
+    imageSrc: string;
+    sourceUrl?: string;
+  }) => void;
+}
+
+type BrowserSubMode = 'webpage' | 'images' | 'video';
+
+interface SelectionRect {
+  startX: number;
+  startY: number;
+  endX: number;
+  endY: number;
+}
+
+const QUICK_BOOKMARKS = [
+  { label: 'Демо-манга (офлайн)', url: 'demo://manga' },
+  { label: 'Wikipedia: Manga', url: 'https://en.wikipedia.org/wiki/Manga' },
+  { label: 'Wikimedia Commons', url: 'https://commons.wikimedia.org/wiki/Category:Manga' },
+];
+
+export const BrowserWorkspace: React.FC<BrowserWorkspaceProps> = ({
+  sidebarSlot,
+  settings,
+  voiceProfiles,
+  onSaveMediaItem,
+  onAddCapturedPageToLibrary,
+}) => {
+  const [subMode, setSubMode] = useState<BrowserSubMode>('webpage');
+  const [urlInput, setUrlInput] = useState('demo://manga');
+  const [activeUrl, setActiveUrl] = useState('demo://manga');
+  const [history, setHistory] = useState<string[]>(['demo://manga']);
+  const [historyIdx, setHistoryIdx] = useState(0);
+  const [pageTitle, setPageTitle] = useState('Демо-портал веб-манги');
+  const [reloadNonce, setReloadNonce] = useState(0);
+
+  const [isLoadingPage, setIsLoadingPage] = useState(false);
+  const [pageError, setPageError] = useState<string | null>(null);
+  const [extractedImages, setExtractedImages] = useState<ExtractedImageItem[]>([]);
+  const [extractedVideos, setExtractedVideos] = useState<ExtractedVideoItem[]>([]);
+
+  // Capture & crop tools
+  const [pickerActive, setPickerActive] = useState(true);
+  const [snippingActive, setSnippingActive] = useState(false);
+  const [selectionRect, setSelectionRect] = useState<SelectionRect | null>(null);
+  const [cropModalImage, setCropModalImage] = useState<{
+    src: string;
+    alt: string;
+  } | null>(null);
+  const [modalSelection, setModalSelection] = useState<SelectionRect | null>(null);
+
+  // Video / Screen capture state
+  const [screenStream, setScreenStream] = useState<MediaStream | null>(null);
+  const [localVideoUrl, setLocalVideoUrl] = useState<string | null>(null);
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const videoFileInputRef = useRef<HTMLInputElement | null>(null);
+
+  // Last captured manga image & OCR/TTS state
+  const [capturedPreviewUrl, setCapturedPreviewUrl] = useState<string | null>(null);
+  const [capturedBlob, setCapturedBlob] = useState<Blob | null>(null);
+  const [capturedTitle, setCapturedTitle] = useState<string>('Захваченная страница');
+  const [capturedCanvas, setCapturedCanvas] = useState<HTMLCanvasElement | null>(null);
+
+  const [ocrLang, setOcrLang] = useState<OcrLanguage>(settings.defaultOcrLang);
+  const [direction, setDirection] = useState<ReadingDirection>(settings.defaultDirection);
+  const [ocrResult, setOcrResult] = useState<OcrRunResult | null>(null);
+  const [isScanning, setIsScanning] = useState(false);
+  const [scanProgress, setScanProgress] = useState(0);
+  const [statusMessage, setStatusMessage] = useState(
+    'Нажмите на картинку или выделите область для захвата манги'
+  );
+  const [speakingBlockId, setSpeakingBlockId] = useState<number | null>(null);
+  const [synthesizingBlockId, setSynthesizingBlockId] = useState<number | null>(null);
+  const [downloadProgress, setDownloadProgress] = useState<TtsProgressInfo | null>(null);
+  const [exportProgress, setExportProgress] = useState<{
+    label: string;
+    pct: number;
+  } | null>(null);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  const iframeRef = useRef<HTMLIFrameElement | null>(null);
+  const snipOverlayRef = useRef<HTMLDivElement | null>(null);
+  const modalImgRef = useRef<HTMLImageElement | null>(null);
+  const pendingHitRequestRef = useRef<string | null>(null);
+  const exportAbortRef = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    setOcrLang(settings.defaultOcrLang);
+    setDirection(settings.defaultDirection);
+  }, [settings.defaultOcrLang, settings.defaultDirection]);
+
+  // Attach screen stream or local video to video element
+  useEffect(() => {
+    const v = videoRef.current;
+    if (!v) return;
+    if (screenStream) {
+      v.srcObject = screenStream;
+      void v.play().catch(() => {});
+    } else {
+      v.srcObject = null;
+    }
+  }, [screenStream, subMode]);
+
+  useEffect(() => {
+    return () => {
+      stopAllSpeech();
+      exportAbortRef.current?.abort();
+      if (capturedPreviewUrl) URL.revokeObjectURL(capturedPreviewUrl);
+      if (localVideoUrl) URL.revokeObjectURL(localVideoUrl);
+      screenStream?.getTracks().forEach((t) => t.stop());
+    };
+  }, []);
+
+  const fetchExtractedAssets = async (targetUrl: string) => {
+    setIsLoadingPage(true);
+    setPageError(null);
+    try {
+      const res = await fetch(
+        `/api/browser/fetch?url=${encodeURIComponent(targetUrl)}`
+      );
+      const data = (await res.json()) as {
+        title?: string;
+        images?: ExtractedImageItem[];
+        videos?: ExtractedVideoItem[];
+        error?: string;
+      };
+      if (!res.ok) {
+        throw new Error(data.error || 'Не удалось извлечь содержимое страницы.');
+      }
+      setPageTitle(data.title || targetUrl);
+      setExtractedImages(data.images || []);
+      setExtractedVideos(data.videos || []);
+    } catch (err: unknown) {
+      setPageError(
+        err instanceof Error ? err.message : 'Ошибка загрузки веб-страницы.'
+      );
+    } finally {
+      setIsLoadingPage(false);
+    }
+  };
+
+  const navigateTo = (rawUrl: string, pushHistory = true) => {
+    const trimmed = rawUrl.trim();
+    if (!trimmed) return;
+    const normalized =
+      trimmed === 'demo://manga' || /^https?:\/\//i.test(trimmed)
+        ? trimmed
+        : `https://${trimmed}`;
+
+    setUrlInput(normalized);
+    setActiveUrl(normalized);
+    if (pushHistory) {
+      const next = [...history.slice(0, historyIdx + 1), normalized];
+      setHistory(next);
+      setHistoryIdx(next.length - 1);
+    }
+    void fetchExtractedAssets(normalized);
+  };
+
+  useEffect(() => {
+    void fetchExtractedAssets(activeUrl);
+  }, []);
+
+  // Sync picker mode with iframe bridge
+  useEffect(() => {
+    iframeRef.current?.contentWindow?.postMessage(
+      { type: 'MANGAREADER_SET_PICKER', enabled: pickerActive && !snippingActive },
+      '*'
+    );
+  }, [pickerActive, snippingActive, reloadNonce, activeUrl]);
+
+  const loadImageToCanvas = async (blob: Blob): Promise<HTMLCanvasElement> => {
+    const objUrl = URL.createObjectURL(blob);
+    try {
+      const img = new Image();
+      await new Promise<void>((resolve, reject) => {
+        img.onload = () => resolve();
+        img.onerror = () => reject(new Error('Не удалось декодировать кадр.'));
+        img.src = objUrl;
+      });
+      const canvas = document.createElement('canvas');
+      canvas.width = img.naturalWidth || 900;
+      canvas.height = img.naturalHeight || 1200;
+      const ctx = canvas.getContext('2d');
+      ctx?.drawImage(img, 0, 0);
+      return canvas;
+    } finally {
+      URL.revokeObjectURL(objUrl);
+    }
+  };
+
+  const handleCapturedResult = async (params: {
+    blob: Blob;
+    thumbnailDataUrl: string;
+    title: string;
+    sourceUrl?: string;
+  }) => {
+    const { blob, thumbnailDataUrl, title, sourceUrl } = params;
+    setErrorMsg(null);
+    setOcrResult(null);
+
+    if (capturedPreviewUrl) {
+      URL.revokeObjectURL(capturedPreviewUrl);
+    }
+    const nextUrl = URL.createObjectURL(blob);
+    setCapturedPreviewUrl(nextUrl);
+    setCapturedBlob(blob);
+    setCapturedTitle(title);
+
+    const canvas = await loadImageToCanvas(blob);
+    setCapturedCanvas(canvas);
+    setStatusMessage('Кадр манги захвачен. Готово к OCR и озвучиванию.');
+
+    if (settings.autoSaveCapturedImages) {
+      await onSaveMediaItem({
+        id: `img-${Date.now()}`,
+        kind: 'image',
+        title,
+        sourceUrl,
+        createdAt: Date.now(),
+        sizeBytes: blob.size,
+        mimeType: 'image/png',
+        blob,
+        thumbnailDataUrl,
+      });
+    }
+
+    if (settings.autoSpeakOnCapture) {
+      await runOcrAndSpeak(canvas, title, true);
+    }
+  };
+
+  const captureFromImageSrc = async (
+    src: string,
+    title: string,
+    crop?: { x: number; y: number; w: number; h: number }
+  ) => {
+    try {
+      setStatusMessage('Захват картинки манги...');
+      const { blob, thumbnailDataUrl } = await captureImageElementToPngBlob(src, crop);
+      await handleCapturedResult({
+        blob,
+        thumbnailDataUrl,
+        title,
+        sourceUrl: activeUrl,
+      });
+    } catch (err: unknown) {
+      setErrorMsg(
+        err instanceof Error ? err.message : 'Не удалось захватить изображение.'
+      );
+    }
+  };
+
+  // Listen to messages from proxied iframe
+  useEffect(() => {
+    const onMessage = (ev: MessageEvent) => {
+      if (!ev.data || typeof ev.data !== 'object') return;
+      if (ev.data.type === 'MANGAREADER_NAVIGATE' && typeof ev.data.url === 'string') {
+        navigateTo(ev.data.url);
+      } else if (
+        ev.data.type === 'MANGAREADER_CAPTURE_IMAGE' &&
+        typeof ev.data.src === 'string'
+      ) {
+        void captureFromImageSrc(
+          ev.data.src,
+          ev.data.alt || `${pageTitle} · кадр`
+        );
+      } else if (
+        ev.data.type === 'MANGAREADER_HIT_RESULT' &&
+        ev.data.requestId === pendingHitRequestRef.current
+      ) {
+        pendingHitRequestRef.current = null;
+        if (ev.data.src) {
+          void captureFromImageSrc(
+            ev.data.src,
+            ev.data.alt || `${pageTitle} · область`,
+            ev.data.crop
+          );
+        } else {
+          setErrorMsg(
+            'В выделенной области нет картинки. Переключитесь на «Лента картинок» или «Видео / Экран».'
+          );
+        }
+      }
+    };
+    window.addEventListener('message', onMessage);
+    return () => window.removeEventListener('message', onMessage);
+  }, [activeUrl, pageTitle, settings.autoSaveCapturedImages, settings.autoSpeakOnCapture]);
+
+  const runOcrAndSpeak = async (
+    canvasOverride?: HTMLCanvasElement,
+    titleOverride?: string,
+    speakAfter = true
+  ) => {
+    const targetCanvas = canvasOverride || capturedCanvas;
+    if (!targetCanvas) return;
+
+    stopAllSpeech();
+    setSpeakingBlockId(null);
+    setErrorMsg(null);
+    setIsScanning(true);
+    setScanProgress(0.05);
+
+    try {
+      const result = await runComicOcr({
+        canvas: targetCanvas,
+        page: {
+          id: `captured-${Date.now()}`,
+          title: titleOverride || capturedTitle,
+          imageSrc: capturedPreviewUrl || '',
+          caption: 'Захват из браузера',
+        },
+        lang: ocrLang,
+        direction,
+        mode: settings.pipelineMode,
+        onProgress: (st, pct) => {
+          setStatusMessage(st);
+          setScanProgress(pct);
+        },
+      });
+      setOcrResult(result);
+      setIsScanning(false);
+
+      if (result.groupedBlocks.length === 0) {
+        setStatusMessage('Текст на захваченном фрагменте не найден.');
+        return;
+      }
+
+      setStatusMessage(
+        `Найдено ${result.groupedBlocks.length} реплик (${result.elapsedMs} мс)`
+      );
+
+      if (speakAfter) {
+        speakBlocks({
+          blocks: result.groupedBlocks,
+          lang: ocrLang,
+          voiceMode: settings.voiceMode,
+          rate: settings.speechRate,
+          voiceProfiles,
+          expressiveMode: settings.expressiveMode,
+          onSynthesizing: (id) => setSynthesizingBlockId(id),
+          onDownloadProgress: (info) => setDownloadProgress(info),
+          onBlockStart: (id) => setSpeakingBlockId(id),
+          onError: (msg) => setErrorMsg(msg),
+          onFinish: () => {
+            setSpeakingBlockId(null);
+            setSynthesizingBlockId(null);
+            setDownloadProgress(null);
+          },
+        });
+      }
+    } catch (err: unknown) {
+      setIsScanning(false);
+      setErrorMsg(err instanceof Error ? err.message : 'Ошибка OCR.');
+    }
+  };
+
+  const handleRecordAudio = async () => {
+    if (!ocrResult || ocrResult.groupedBlocks.length === 0) {
+      setErrorMsg('Сначала нажмите «Распознать и озвучить», чтобы получить реплики.');
+      return;
+    }
+    setErrorMsg(null);
+    exportAbortRef.current?.abort();
+    const ctrl = new AbortController();
+    exportAbortRef.current = ctrl;
+
+    try {
+      const res = await exportNarratedAudioWav({
+        blocks: ocrResult.groupedBlocks,
+        lang: ocrLang,
+        voiceMode: settings.voiceMode,
+        speechRate: settings.speechRate,
+        voiceProfiles,
+        expressiveMode: settings.expressiveMode,
+        signal: ctrl.signal,
+        onStatus: (label, pct) => setExportProgress({ label, pct }),
+        onDownloadProgress: (info) => setDownloadProgress(info),
+      });
+
+      await onSaveMediaItem({
+        id: `audio-${Date.now()}`,
+        kind: 'audio',
+        title: `${capturedTitle} · аудио`,
+        sourceUrl: activeUrl,
+        createdAt: Date.now(),
+        sizeBytes: res.blob.size,
+        durationSec: res.durationSec,
+        blocksCount: ocrResult.groupedBlocks.length,
+        transcriptText: res.transcriptText,
+        mimeType: 'audio/wav',
+        blob: res.blob,
+      });
+
+      setStatusMessage(
+        `Аудиофайл WAV (${res.durationSec} с) сохранён в «Сохранённые»`
+      );
+    } catch (err: unknown) {
+      if (!(err instanceof DOMException && err.name === 'AbortError')) {
+        setErrorMsg(err instanceof Error ? err.message : 'Ошибка записи аудио.');
+      }
+    } finally {
+      setExportProgress(null);
+      setDownloadProgress(null);
+    }
+  };
+
+  const handleRecordVideo = async () => {
+    if (!capturedCanvas || !ocrResult || ocrResult.groupedBlocks.length === 0) {
+      setErrorMsg('Сначала захватите кадр и распознайте реплики.');
+      return;
+    }
+    setErrorMsg(null);
+    exportAbortRef.current?.abort();
+    const ctrl = new AbortController();
+    exportAbortRef.current = ctrl;
+
+    try {
+      const res = await exportNarratedVideoWebm({
+        pageCanvas: capturedCanvas,
+        blocks: ocrResult.groupedBlocks,
+        lines: ocrResult.lines,
+        lang: ocrLang,
+        voiceMode: settings.voiceMode,
+        speechRate: settings.speechRate,
+        voiceProfiles,
+        expressiveMode: settings.expressiveMode,
+        videoQuality: settings.videoQuality,
+        burnSubtitles: settings.burnSubtitlesInVideo,
+        highlightBubble: settings.highlightBubbleInVideo,
+        signal: ctrl.signal,
+        onStatus: (label, pct) => setExportProgress({ label, pct }),
+        onDownloadProgress: (info) => setDownloadProgress(info),
+      });
+
+      await onSaveMediaItem({
+        id: `video-${Date.now()}`,
+        kind: 'video',
+        title: `${capturedTitle} · видео`,
+        sourceUrl: activeUrl,
+        createdAt: Date.now(),
+        sizeBytes: res.blob.size,
+        durationSec: res.durationSec,
+        blocksCount: ocrResult.groupedBlocks.length,
+        transcriptText: res.transcriptText,
+        mimeType: 'video/webm',
+        blob: res.blob,
+        thumbnailDataUrl: res.thumbnailDataUrl,
+      });
+
+      setStatusMessage(
+        `Видеоролик WEBM (${res.durationSec} с) сохранён в «Сохранённые»`
+      );
+    } catch (err: unknown) {
+      if (!(err instanceof DOMException && err.name === 'AbortError')) {
+        setErrorMsg(err instanceof Error ? err.message : 'Ошибка записи видео.');
+      }
+    } finally {
+      setExportProgress(null);
+      setDownloadProgress(null);
+    }
+  };
+
+  const handleStartScreenCapture = async () => {
+    try {
+      const stream = await navigator.mediaDevices.getDisplayMedia({
+        video: true,
+        audio: false,
+      });
+      stream.getVideoTracks()[0]?.addEventListener('ended', () => {
+        setScreenStream(null);
+      });
+      setScreenStream(stream);
+      setSubMode('video');
+    } catch (err: unknown) {
+      setErrorMsg(
+        err instanceof Error
+          ? err.message
+          : 'Захват экрана отменён или не разрешён браузером.'
+      );
+    }
+  };
+
+  const handleCaptureVideoFrame = async (crop?: {
+    x: number;
+    y: number;
+    w: number;
+    h: number;
+  }) => {
+    const v = videoRef.current;
+    if (!v || v.readyState < 2) {
+      setErrorMsg('Видео ещё не запущено или кадр не готов.');
+      return;
+    }
+    try {
+      const { blob, thumbnailDataUrl } = await captureVideoFrameToPngBlob(v, crop);
+      await handleCapturedResult({
+        blob,
+        thumbnailDataUrl,
+        title: `Кадр видео-манги (${new Date().toLocaleTimeString('ru-RU')})`,
+        sourceUrl: activeUrl,
+      });
+    } catch (err: unknown) {
+      setErrorMsg(err instanceof Error ? err.message : 'Ошибка захвата кадра.');
+    }
+  };
+
+  const handleOverrideGender = (blockId: number, gender: SpeakerGender) => {
+    if (!ocrResult) return;
+    setOcrResult({
+      ...ocrResult,
+      groupedBlocks: ocrResult.groupedBlocks.map((b) =>
+        b.id === blockId ? { ...b, gender } : b
+      ),
+    });
+  };
+
+  const finishSnipSelection = async () => {
+    if (!selectionRect || !snipOverlayRef.current) {
+      setSelectionRect(null);
+      return;
+    }
+    const overlayBounds = snipOverlayRef.current.getBoundingClientRect();
+    const x = Math.min(selectionRect.startX, selectionRect.endX);
+    const y = Math.min(selectionRect.startY, selectionRect.endY);
+    const w = Math.abs(selectionRect.endX - selectionRect.startX);
+    const h = Math.abs(selectionRect.endY - selectionRect.startY);
+    setSelectionRect(null);
+    setSnippingActive(false);
+
+    if (w < 24 || h < 24) return;
+
+    if (subMode === 'webpage' && iframeRef.current?.contentWindow) {
+      const reqId = `hit-${Date.now()}`;
+      pendingHitRequestRef.current = reqId;
+      iframeRef.current.contentWindow.postMessage(
+        {
+          type: 'MANGAREADER_HIT_TEST',
+          requestId: reqId,
+          rect: { x, y, w, h },
+        },
+        '*'
+      );
+    } else if (subMode === 'video' && videoRef.current) {
+      const nx = x / Math.max(1, overlayBounds.width);
+      const ny = y / Math.max(1, overlayBounds.height);
+      const nw = w / Math.max(1, overlayBounds.width);
+      const nh = h / Math.max(1, overlayBounds.height);
+      await handleCaptureVideoFrame({ x: nx, y: ny, w: nw, h: nh });
+    }
+  };
+
+  const proxyIframeSrc =
+    activeUrl === 'demo://manga'
+      ? '/api/browser/demo-manga'
+      : `/api/browser/proxy?url=${encodeURIComponent(activeUrl)}`;
+
+  const rightSidebarControls = (
+    <div className="space-y-4">
+      {/* Capture Tools */}
+      <div className="rounded-xl border border-[#E5E0D8] bg-[#FAF8F5] p-3.5 dark:border-[#23262F] dark:bg-[#15171E]">
+        <div className="text-xs font-semibold text-[#181615] dark:text-[#F2EFE9]">
+          Захват манги со страницы
+        </div>
+        <div className="mt-2.5 grid grid-cols-1 gap-2">
+          <button
+            type="button"
+            onClick={() => {
+              setSubMode('webpage');
+              setPickerActive((v) => !v);
+              setSnippingActive(false);
+            }}
+            className={`flex items-center gap-2 rounded-lg border px-3 py-2 text-xs font-medium transition-colors ${
+              pickerActive && !snippingActive && subMode === 'webpage'
+                ? 'border-[#D9381E] bg-[#D9381E]/10 text-[#D9381E]'
+                : 'border-[#E5E0D8] bg-[#F3EFE8] text-[#181615] hover:bg-[#EBE6DC] dark:border-[#23262F] dark:bg-[#0D0E12] dark:text-[#F2EFE9]'
+            }`}
+          >
+            <MousePointerClick className="h-3.5 w-3.5 shrink-0" />
+            <span>Выбрать картинку кликом</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setSnippingActive((v) => !v);
+            }}
+            className={`flex items-center gap-2 rounded-lg border px-3 py-2 text-xs font-medium transition-colors ${
+              snippingActive
+                ? 'border-[#D9381E] bg-[#D9381E] text-white'
+                : 'border-[#E5E0D8] bg-[#F3EFE8] text-[#181615] hover:bg-[#EBE6DC] dark:border-[#23262F] dark:bg-[#0D0E12] dark:text-[#F2EFE9]'
+            }`}
+          >
+            <Crop className="h-3.5 w-3.5 shrink-0" />
+            <span>
+              {snippingActive ? 'Выделите область на странице...' : 'Выделить область (ножницы)'}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={handleStartScreenCapture}
+            className="flex items-center gap-2 rounded-lg border border-[#E5E0D8] bg-[#F3EFE8] px-3 py-2 text-xs font-medium text-[#181615] transition-colors hover:bg-[#EBE6DC] dark:border-[#23262F] dark:bg-[#0D0E12] dark:text-[#F2EFE9]"
+          >
+            <Monitor className="h-3.5 w-3.5 shrink-0" />
+            <span>Захват вкладки / видео с экрана</span>
+          </button>
+        </div>
+      </div>
+
+      {/* Captured Frame Preview & Actions */}
+      <div className="rounded-xl border border-[#E5E0D8] bg-[#FAF8F5] p-3.5 dark:border-[#23262F] dark:bg-[#15171E]">
+        <div className="flex items-center justify-between gap-2">
+          <span className="text-xs font-semibold text-[#181615] dark:text-[#F2EFE9]">
+            Захваченный кадр
+          </span>
+          {capturedBlob && (
+            <span className="font-mono-tabular text-[11px] text-[#6B655E] dark:text-[#9CA3AF]">
+              {Math.round(capturedBlob.size / 1024)} КБ
+            </span>
+          )}
+        </div>
+
+        {capturedPreviewUrl ? (
+          <div className="mt-2.5 space-y-2.5">
+            <img
+              src={capturedPreviewUrl}
+              alt={capturedTitle}
+              className="max-h-44 w-full rounded-lg border border-[#E5E0D8] bg-[#121318] object-contain dark:border-[#23262F]"
+            />
+
+            <div className="grid grid-cols-2 gap-2">
+              <select
+                value={ocrLang}
+                onChange={(e) => setOcrLang(e.target.value as OcrLanguage)}
+                aria-label="Язык OCR"
+                className="rounded-lg border border-[#E5E0D8] bg-[#F3EFE8] px-2 py-1.5 text-[11px] font-medium text-[#181615] dark:border-[#23262F] dark:bg-[#0D0E12] dark:text-[#F2EFE9]"
+              >
+                <option value="rus">Русский</option>
+                <option value="eng">English</option>
+                <option value="kor">Корейский</option>
+                <option value="jpn">Японский</option>
+                <option value="chi_sim">Китайский</option>
+              </select>
+
+              <select
+                value={direction}
+                onChange={(e) => setDirection(e.target.value as ReadingDirection)}
+                aria-label="Направление чтения"
+                className="rounded-lg border border-[#E5E0D8] bg-[#F3EFE8] px-2 py-1.5 text-[11px] font-medium text-[#181615] dark:border-[#23262F] dark:bg-[#0D0E12] dark:text-[#F2EFE9]"
+              >
+                <option value="vertical">Сверху вниз</option>
+                <option value="rtl">Справа налево</option>
+                <option value="ltr">Слева направо</option>
+              </select>
+            </div>
+
+            <div className="flex gap-2">
+              <button
+                type="button"
+                onClick={() => runOcrAndSpeak()}
+                disabled={isScanning}
+                className="flex flex-1 items-center justify-center gap-1.5 rounded-lg bg-[#D9381E] px-3 py-2 text-xs font-semibold text-white transition-colors hover:bg-[#B82D17] disabled:opacity-60"
+              >
+                <ScanText className="h-3.5 w-3.5" />
+                <span>{isScanning ? 'Читаю...' : 'Озвучить кадр'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  stopAllSpeech();
+                  setSpeakingBlockId(null);
+                }}
+                aria-label="Остановить озвучку"
+                className="flex items-center justify-center rounded-lg border border-[#E5E0D8] bg-[#F3EFE8] px-2.5 py-2 text-[#181615] hover:bg-[#EBE6DC] dark:border-[#23262F] dark:bg-[#0D0E12] dark:text-[#F2EFE9]"
+              >
+                <Square className="h-3.5 w-3.5" />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-2 gap-1.5">
+              <button
+                type="button"
+                onClick={handleRecordAudio}
+                disabled={Boolean(exportProgress)}
+                className="flex items-center justify-center gap-1 rounded-lg border border-[#E5E0D8] bg-[#F3EFE8] px-2 py-1.5 text-[11px] font-medium text-[#181615] hover:bg-[#EBE6DC] disabled:opacity-50 dark:border-[#23262F] dark:bg-[#0D0E12] dark:text-[#F2EFE9]"
+              >
+                <Volume2 className="h-3 w-3 text-[#D9381E]" />
+                <span>Аудио WAV</span>
+              </button>
+              <button
+                type="button"
+                onClick={handleRecordVideo}
+                disabled={Boolean(exportProgress)}
+                className="flex items-center justify-center gap-1 rounded-lg border border-[#E5E0D8] bg-[#F3EFE8] px-2 py-1.5 text-[11px] font-medium text-[#181615] hover:bg-[#EBE6DC] disabled:opacity-50 dark:border-[#23262F] dark:bg-[#0D0E12] dark:text-[#F2EFE9]"
+              >
+                <Film className="h-3 w-3 text-[#D9381E]" />
+                <span>Видео WEBM</span>
+              </button>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => {
+                if (capturedPreviewUrl) {
+                  onAddCapturedPageToLibrary({
+                    title: capturedTitle,
+                    imageSrc: capturedPreviewUrl,
+                    sourceUrl: activeUrl,
+                  });
+                }
+              }}
+              className="flex w-full items-center justify-center gap-1.5 rounded-lg border border-[#E5E0D8] bg-[#FAF8F5] px-3 py-1.5 text-[11px] font-medium text-[#4A453F] hover:bg-[#EBE6DC] dark:border-[#23262F] dark:bg-[#0D0E12] dark:text-[#D1D5DB]"
+            >
+              <BookmarkPlus className="h-3.5 w-3.5" />
+              <span>Добавить в «Загруженную мангу»</span>
+            </button>
+          </div>
+        ) : (
+          <p className="mt-2 text-xs leading-relaxed text-[#6B655E] dark:text-[#9CA3AF]">
+            Выберите любую картинку на странице кликом или выделите панель ножницами.
+          </p>
+        )}
+
+        {(isScanning || downloadProgress || exportProgress) && (
+          <div className="mt-3">
+            <div className="h-1.5 w-full overflow-hidden rounded-full bg-[#E5E0D8] dark:bg-[#23262F]">
+              <div
+                className="h-full bg-[#D9381E] transition-all duration-150"
+                style={{
+                  width: `${
+                    exportProgress
+                      ? exportProgress.pct
+                      : downloadProgress
+                        ? downloadProgress.percent
+                        : Math.round(scanProgress * 100)
+                  }%`,
+                }}
+              />
+            </div>
+          </div>
+        )}
+
+        <div className="mt-2 font-mono-tabular text-[11px] text-[#6B655E] dark:text-[#9CA3AF]">
+          {exportProgress
+            ? exportProgress.label
+            : downloadProgress
+              ? `Подготовка встроенного голоса ${downloadProgress.voiceId} (локально): ${downloadProgress.percent}%`
+              : synthesizingBlockId !== null
+                ? 'Синтез речи (Silero / Piper)...'
+                : statusMessage}
+        </div>
+
+        {errorMsg && (
+          <div className="mt-2 rounded-lg border border-[#D9381E]/40 bg-[#D9381E]/10 p-2 text-[11px] text-[#D9381E]">
+            {errorMsg}
+          </div>
+        )}
+      </div>
+
+      {/* Extracted Dialogue Queue */}
+      {ocrResult && ocrResult.groupedBlocks.length > 0 && (
+        <div className="rounded-xl border border-[#E5E0D8] bg-[#FAF8F5] p-3.5 dark:border-[#23262F] dark:bg-[#15171E]">
+          <div className="text-xs font-semibold text-[#181615] dark:text-[#F2EFE9]">
+            Реплики кадра ({ocrResult.groupedBlocks.length})
+          </div>
+          <div className="mt-2.5 max-h-60 space-y-2 overflow-y-auto pr-1">
+            {ocrResult.groupedBlocks.map((b: OcrGroupedBlock) => (
+              <div
+                key={b.id}
+                className={`rounded-lg border p-2.5 text-xs ${
+                  speakingBlockId === b.id
+                    ? 'border-[#D9381E] bg-[#D9381E]/5'
+                    : 'border-[#E5E0D8] bg-[#F3EFE8]/40 dark:border-[#23262F] dark:bg-[#0D0E12]'
+                }`}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-mono-tabular font-semibold">#{b.id}</span>
+                  <div className="flex items-center gap-1">
+                    {(['female', 'male', 'neutral'] as const).map((g) => (
+                      <button
+                        key={g}
+                        type="button"
+                        onClick={() => handleOverrideGender(b.id, g)}
+                        className={`h-5 w-5 rounded text-[10px] font-semibold ${
+                          b.gender === g
+                            ? 'bg-[#181615] text-white dark:bg-[#D9381E]'
+                            : 'bg-[#E5E0D8]/60 text-[#4A453F] dark:bg-[#1E212B] dark:text-[#D1D5DB]'
+                        }`}
+                      >
+                        {g === 'female' ? 'Ж' : g === 'male' ? 'М' : 'Д'}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                <p className="mt-1 leading-relaxed text-[#181615] dark:text-[#F2EFE9]">
+                  {b.text}
+                </p>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+
+  return (
+    <div className="space-y-4">
+      {sidebarSlot && createPortal(rightSidebarControls, sidebarSlot)}
+
+      {/* Browser Address & Navigation Toolbar */}
+      <div className="rounded-xl border border-[#E5E0D8] bg-[#FAF8F5] p-3 dark:border-[#23262F] dark:bg-[#15171E]">
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            navigateTo(urlInput);
+          }}
+          className="flex flex-wrap items-center gap-2"
+        >
+          <div className="flex items-center gap-1">
+            <button
+              type="button"
+              disabled={historyIdx <= 0}
+              onClick={() => {
+                const nextIdx = historyIdx - 1;
+                setHistoryIdx(nextIdx);
+                const target = history[nextIdx];
+                setUrlInput(target);
+                setActiveUrl(target);
+                void fetchExtractedAssets(target);
+              }}
+              aria-label="Назад"
+              className="flex h-9 w-9 items-center justify-center rounded-lg border border-[#E5E0D8] bg-[#F3EFE8] text-[#181615] disabled:opacity-40 dark:border-[#23262F] dark:bg-[#0D0E12] dark:text-[#F2EFE9]"
+            >
+              <ArrowLeft className="h-4 w-4" />
+            </button>
+            <button
+              type="button"
+              disabled={historyIdx >= history.length - 1}
+              onClick={() => {
+                const nextIdx = historyIdx + 1;
+                setHistoryIdx(nextIdx);
+                const target = history[nextIdx];
+                setUrlInput(target);
+                setActiveUrl(target);
+                void fetchExtractedAssets(target);
+              }}
+              aria-label="Вперёд"
+              className="flex h-9 w-9 items-center justify-center rounded-lg border border-[#E5E0D8] bg-[#F3EFE8] text-[#181615] disabled:opacity-40 dark:border-[#23262F] dark:bg-[#0D0E12] dark:text-[#F2EFE9]"
+            >
+              <ArrowRight className="h-4 w-4" />
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setReloadNonce((n) => n + 1);
+                void fetchExtractedAssets(activeUrl);
+              }}
+              aria-label="Обновить страницу"
+              className="flex h-9 w-9 items-center justify-center rounded-lg border border-[#E5E0D8] bg-[#F3EFE8] text-[#181615] dark:border-[#23262F] dark:bg-[#0D0E12] dark:text-[#F2EFE9]"
+            >
+              <RefreshCw className={`h-4 w-4 ${isLoadingPage ? 'animate-spin' : ''}`} />
+            </button>
+          </div>
+
+          <div className="relative flex-1 min-w-[220px]">
+            <Globe className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[#6B655E]" />
+            <input
+              type="text"
+              value={urlInput}
+              onChange={(e) => setUrlInput(e.target.value)}
+              placeholder="Вставьте URL веб-страницы или видео с мангой..."
+              className="w-full rounded-lg border border-[#E5E0D8] bg-[#F3EFE8] py-2 pl-8 pr-3 font-mono-tabular text-xs text-[#181615] focus-visible:outline-2 focus-visible:outline-[#D9381E] dark:border-[#23262F] dark:bg-[#0D0E12] dark:text-[#F2EFE9]"
+            />
+          </div>
+
+          <button
+            type="submit"
+            className="rounded-lg bg-[#181615] px-4 py-2 text-xs font-semibold text-white whitespace-nowrap shrink-0 hover:bg-[#2A2826] dark:bg-[#D9381E] dark:hover:bg-[#B82D17]"
+          >
+            Открыть
+          </button>
+        </form>
+
+        {/* Sub-mode switcher & quick links */}
+        <div className="mt-2.5 flex flex-wrap items-center justify-between gap-3 border-t border-[#E5E0D8] pt-2.5 dark:border-[#23262F]">
+          <div className="flex items-center gap-1 rounded-lg bg-[#F3EFE8] p-1 dark:bg-[#0D0E12]">
+            {(
+              [
+                { id: 'webpage', label: 'Веб-страница', icon: Globe },
+                {
+                  id: 'images',
+                  label: `Лента картинок (${extractedImages.length})`,
+                  icon: Images,
+                },
+                { id: 'video', label: 'Видео / Экран', icon: Video },
+              ] as const
+            ).map((m) => {
+              const Icon = m.icon;
+              const active = subMode === m.id;
+              return (
+                <button
+                  key={m.id}
+                  type="button"
+                  onClick={() => setSubMode(m.id)}
+                  className={`flex items-center gap-1.5 rounded-md px-2.5 py-1.5 text-xs font-medium whitespace-nowrap transition-colors ${
+                    active
+                      ? 'bg-[#FAF8F5] text-[#181615] shadow-xs dark:bg-[#1E212B] dark:text-[#F2EFE9]'
+                      : 'text-[#6B655E] hover:text-[#181615] dark:text-[#9CA3AF] dark:hover:text-[#F2EFE9]'
+                  }`}
+                >
+                  <Icon className="h-3.5 w-3.5" />
+                  <span>{m.label}</span>
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-3 text-xs text-[#6B655E] dark:text-[#9CA3AF]">
+            {QUICK_BOOKMARKS.map((bm) => (
+              <button
+                key={bm.url}
+                type="button"
+                onClick={() => navigateTo(bm.url)}
+                className="underline-offset-4 hover:text-[#181615] hover:underline dark:hover:text-[#F2EFE9]"
+              >
+                {bm.label}
+              </button>
+            ))}
+          </div>
+        </div>
+      </div>
+
+      {pageError && (
+        <div className="rounded-xl border border-[#D97706]/40 bg-[#D97706]/10 px-4 py-3 text-xs text-[#92400E] dark:text-[#FCD34D]">
+          {pageError}. Если сайт блокирует проксирование, откройте его в соседней вкладке и
+          используйте «Захват вкладки / видео с экрана».
+        </div>
+      )}
+
+      {/* Viewport Area */}
+      {subMode === 'webpage' && (
+        <div className="relative overflow-hidden rounded-xl border border-[#E5E0D8] bg-[#121318] dark:border-[#23262F]">
+          <iframe
+            key={`${activeUrl}-${reloadNonce}`}
+            ref={iframeRef}
+            src={proxyIframeSrc}
+            title={pageTitle}
+            sandbox="allow-same-origin allow-scripts allow-forms"
+            onLoad={() => {
+              iframeRef.current?.contentWindow?.postMessage(
+                {
+                  type: 'MANGAREADER_SET_PICKER',
+                  enabled: pickerActive && !snippingActive,
+                },
+                '*'
+              );
+            }}
+            className="h-[660px] w-full bg-white dark:bg-[#121318]"
+          />
+
+          {snippingActive && (
+            <div
+              ref={snipOverlayRef}
+              onMouseDown={(e) => {
+                const box = e.currentTarget.getBoundingClientRect();
+                setSelectionRect({
+                  startX: e.clientX - box.left,
+                  startY: e.clientY - box.top,
+                  endX: e.clientX - box.left,
+                  endY: e.clientY - box.top,
+                });
+              }}
+              onMouseMove={(e) => {
+                if (!selectionRect) return;
+                const box = e.currentTarget.getBoundingClientRect();
+                setSelectionRect({
+                  ...selectionRect,
+                  endX: e.clientX - box.left,
+                  endY: e.clientY - box.top,
+                });
+              }}
+              onMouseUp={() => void finishSnipSelection()}
+              className="absolute inset-0 z-20 cursor-crosshair bg-black/25"
+            >
+              <div className="pointer-events-none absolute left-4 top-4 rounded-lg bg-[#181615]/90 px-3 py-1.5 text-xs font-medium text-white">
+                Протяните рамку вокруг нужной картинки манги
+              </div>
+              {selectionRect && (
+                <div
+                  className="pointer-events-none absolute border-2 border-[#D9381E] bg-[#D9381E]/15"
+                  style={{
+                    left: Math.min(selectionRect.startX, selectionRect.endX),
+                    top: Math.min(selectionRect.startY, selectionRect.endY),
+                    width: Math.abs(selectionRect.endX - selectionRect.startX),
+                    height: Math.abs(selectionRect.endY - selectionRect.startY),
+                  }}
+                />
+              )}
+            </div>
+          )}
+        </div>
+      )}
+
+      {subMode === 'images' && (
+        <div className="space-y-4">
+          {extractedVideos.length > 0 && (
+            <div className="rounded-xl border border-[#E5E0D8] bg-[#FAF8F5] p-4 dark:border-[#23262F] dark:bg-[#15171E]">
+              <h3 className="text-xs font-semibold text-[#181615] dark:text-[#F2EFE9]">
+                Найденные видео на странице ({extractedVideos.length})
+              </h3>
+              <div className="mt-3 grid grid-cols-1 gap-4">
+                {extractedVideos.map((v) => (
+                  <div key={v.url} className="space-y-2">
+                    <video
+                      src={v.proxiedUrl}
+                      controls
+                      crossOrigin="anonymous"
+                      className="max-h-[420px] w-full rounded-lg bg-black"
+                    />
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {extractedImages.length === 0 ? (
+            <div className="rounded-xl border border-dashed border-[#E5E0D8] bg-[#F3EFE8]/40 px-6 py-12 text-center text-xs text-[#6B655E] dark:border-[#23262F] dark:text-[#9CA3AF]">
+              На этой странице не найдено крупных иллюстраций. Попробуйте режим «Веб-страница»
+              или «Видео / Экран».
+            </div>
+          ) : (
+            <div className="mx-auto flex max-w-[780px] flex-col gap-5">
+              {extractedImages.map((img, idx) => (
+                <div
+                  key={`${img.url}-${idx}`}
+                  className="overflow-hidden rounded-xl border border-[#E5E0D8] bg-[#FAF8F5] dark:border-[#23262F] dark:bg-[#15171E]"
+                >
+                  <img
+                    src={img.proxiedUrl}
+                    alt={img.alt}
+                    loading="lazy"
+                    className="w-full h-auto bg-[#121318] object-contain"
+                  />
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[#E5E0D8] px-4 py-2.5 dark:border-[#23262F]">
+                    <span className="truncate text-xs text-[#6B655E] dark:text-[#9CA3AF]">
+                      {img.alt || `Кадр #${idx + 1}`}
+                    </span>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setCropModalImage({ src: img.proxiedUrl, alt: img.alt });
+                          setModalSelection(null);
+                        }}
+                        className="flex items-center gap-1 rounded-lg border border-[#E5E0D8] bg-[#F3EFE8] px-2.5 py-1.5 text-xs font-medium text-[#181615] hover:bg-[#EBE6DC] dark:border-[#23262F] dark:bg-[#0D0E12] dark:text-[#F2EFE9]"
+                      >
+                        <Crop className="h-3.5 w-3.5" />
+                        <span>Выделить фрагмент</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void captureFromImageSrc(
+                            img.proxiedUrl,
+                            img.alt || `Кадр ${idx + 1}`
+                          )
+                        }
+                        className="flex items-center gap-1 rounded-lg bg-[#D9381E] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#B82D17]"
+                      >
+                        <Camera className="h-3.5 w-3.5" />
+                        <span>Захватить</span>
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
+      {subMode === 'video' && (
+        <div className="space-y-3 rounded-xl border border-[#E5E0D8] bg-[#FAF8F5] p-4 dark:border-[#23262F] dark:bg-[#15171E]">
+          <input
+            ref={videoFileInputRef}
+            type="file"
+            accept="video/*"
+            onChange={(e) => {
+              const f = e.target.files?.[0];
+              if (!f) return;
+              if (localVideoUrl) URL.revokeObjectURL(localVideoUrl);
+              setScreenStream(null);
+              setLocalVideoUrl(URL.createObjectURL(f));
+              e.target.value = '';
+            }}
+            className="hidden"
+          />
+
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={handleStartScreenCapture}
+                className="flex items-center gap-1.5 rounded-lg bg-[#D9381E] px-3 py-2 text-xs font-semibold text-white hover:bg-[#B82D17]"
+              >
+                <Monitor className="h-3.5 w-3.5" />
+                <span>Захватить вкладку браузера / экран</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => videoFileInputRef.current?.click()}
+                className="flex items-center gap-1.5 rounded-lg border border-[#E5E0D8] bg-[#F3EFE8] px-3 py-2 text-xs font-medium text-[#181615] hover:bg-[#EBE6DC] dark:border-[#23262F] dark:bg-[#0D0E12] dark:text-[#F2EFE9]"
+              >
+                <Upload className="h-3.5 w-3.5" />
+                <span>Открыть видеофайл</span>
+              </button>
+            </div>
+
+            {(screenStream || localVideoUrl || extractedVideos[0]) && (
+              <button
+                type="button"
+                onClick={() => void handleCaptureVideoFrame()}
+                className="flex items-center gap-1.5 rounded-lg bg-[#181615] px-3 py-2 text-xs font-semibold text-white dark:bg-[#23262F]"
+              >
+                <Camera className="h-3.5 w-3.5" />
+                <span>Снять кадр манги сейчас</span>
+              </button>
+            )}
+          </div>
+
+          <div className="relative overflow-hidden rounded-xl border border-[#E5E0D8] bg-black dark:border-[#23262F]">
+            {screenStream || localVideoUrl || extractedVideos[0] ? (
+              <video
+                ref={videoRef}
+                src={screenStream ? undefined : localVideoUrl || extractedVideos[0]?.proxiedUrl}
+                controls={!screenStream}
+                autoPlay={Boolean(screenStream)}
+                muted={Boolean(screenStream)}
+                crossOrigin="anonymous"
+                className="max-h-[560px] w-full object-contain"
+              />
+            ) : (
+              <div className="flex h-[420px] flex-col items-center justify-center gap-2 px-6 text-center text-xs text-[#9CA3AF]">
+                <Video className="h-8 w-8 text-[#D9381E]" />
+                <p className="max-w-md leading-relaxed">
+                  Захватите любую открытую вкладку браузера с веб-мангой или загрузите видео
+                  манги. Затем нажмите «Снять кадр манги сейчас» или «Выделить область».
+                </p>
+              </div>
+            )}
+
+            {snippingActive && (screenStream || localVideoUrl || extractedVideos[0]) && (
+              <div
+                ref={snipOverlayRef}
+                onMouseDown={(e) => {
+                  const box = e.currentTarget.getBoundingClientRect();
+                  setSelectionRect({
+                    startX: e.clientX - box.left,
+                    startY: e.clientY - box.top,
+                    endX: e.clientX - box.left,
+                    endY: e.clientY - box.top,
+                  });
+                }}
+                onMouseMove={(e) => {
+                  if (!selectionRect) return;
+                  const box = e.currentTarget.getBoundingClientRect();
+                  setSelectionRect({
+                    ...selectionRect,
+                    endX: e.clientX - box.left,
+                    endY: e.clientY - box.top,
+                  });
+                }}
+                onMouseUp={() => void finishSnipSelection()}
+                className="absolute inset-0 z-20 cursor-crosshair bg-black/20"
+              >
+                {selectionRect && (
+                  <div
+                    className="pointer-events-none absolute border-2 border-[#D9381E] bg-[#D9381E]/15"
+                    style={{
+                      left: Math.min(selectionRect.startX, selectionRect.endX),
+                      top: Math.min(selectionRect.startY, selectionRect.endY),
+                      width: Math.abs(selectionRect.endX - selectionRect.startX),
+                      height: Math.abs(selectionRect.endY - selectionRect.startY),
+                    }}
+                  />
+                )}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Modal for precise cropping of extracted image */}
+      {cropModalImage && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/85 p-5"
+          onClick={() => setCropModalImage(null)}
+        >
+          <div
+            className="max-h-[92vh] max-w-[90vw] overflow-hidden rounded-xl border border-[#23262F] bg-[#15171E]"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between border-b border-[#23262F] px-4 py-2.5 text-xs text-[#F2EFE9]">
+              <span>Выделите нужную область картинки манги мышью</span>
+              <button
+                type="button"
+                onClick={() => setCropModalImage(null)}
+                className="rounded p-1 hover:bg-[#23262F]"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <div
+              className="relative inline-block cursor-crosshair select-none bg-black"
+              onMouseDown={(e) => {
+                const box = e.currentTarget.getBoundingClientRect();
+                setModalSelection({
+                  startX: e.clientX - box.left,
+                  startY: e.clientY - box.top,
+                  endX: e.clientX - box.left,
+                  endY: e.clientY - box.top,
+                });
+              }}
+              onMouseMove={(e) => {
+                if (!modalSelection) return;
+                const box = e.currentTarget.getBoundingClientRect();
+                setModalSelection({
+                  ...modalSelection,
+                  endX: e.clientX - box.left,
+                  endY: e.clientY - box.top,
+                });
+              }}
+              onMouseUp={async () => {
+                if (!modalSelection || !modalImgRef.current) return;
+                const box = modalImgRef.current.getBoundingClientRect();
+                const x = Math.min(modalSelection.startX, modalSelection.endX);
+                const y = Math.min(modalSelection.startY, modalSelection.endY);
+                const w = Math.abs(modalSelection.endX - modalSelection.startX);
+                const h = Math.abs(modalSelection.endY - modalSelection.startY);
+                if (w > 20 && h > 20) {
+                  await captureFromImageSrc(
+                    cropModalImage.src,
+                    `${cropModalImage.alt} · фрагмент`,
+                    {
+                      x: Math.max(0, x / box.width),
+                      y: Math.max(0, y / box.height),
+                      w: Math.min(1, w / box.width),
+                      h: Math.min(1, h / box.height),
+                    }
+                  );
+                  setCropModalImage(null);
+                }
+                setModalSelection(null);
+              }}
+            >
+              <img
+                ref={modalImgRef}
+                src={cropModalImage.src}
+                alt={cropModalImage.alt}
+                draggable={false}
+                className="max-h-[80vh] w-auto object-contain"
+              />
+              {modalSelection && (
+                <div
+                  className="pointer-events-none absolute border-2 border-[#D9381E] bg-[#D9381E]/15"
+                  style={{
+                    left: Math.min(modalSelection.startX, modalSelection.endX),
+                    top: Math.min(modalSelection.startY, modalSelection.endY),
+                    width: Math.abs(modalSelection.endX - modalSelection.startX),
+                    height: Math.abs(modalSelection.endY - modalSelection.startY),
+                  }}
+                />
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};

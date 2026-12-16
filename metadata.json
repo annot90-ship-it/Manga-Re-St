@@ -1,0 +1,6 @@
+{
+  "name": "MangaReader Studio",
+  "description": "Студия чтения манхвы, маньхуа и манги с встроенным веб-браузером, захватом кадров, офлайн OCR и озвучкой Silero/Piper и сохранением аудио и видео.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

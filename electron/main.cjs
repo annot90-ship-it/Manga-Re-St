@@ -1,0 +1,100 @@
+const { app, BrowserWindow, dialog } = require('electron');
+const fs = require('node:fs/promises');
+const net = require('node:net');
+const path = require('node:path');
+const { pathToFileURL } = require('node:url');
+
+let mainWindow;
+
+function getAvailablePort() {
+  return new Promise((resolve, reject) => {
+    const server = net.createServer();
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', () => {
+      const address = server.address();
+      const port = typeof address === 'object' && address ? address.port : null;
+      server.close((error) => {
+        if (error) reject(error);
+        else if (port) resolve(port);
+        else reject(new Error('Не удалось выбрать локальный порт.'));
+      });
+    });
+  });
+}
+
+async function waitForServer(url) {
+  for (let attempt = 0; attempt < 60; attempt += 1) {
+    try {
+      const response = await fetch(url);
+      if (response.ok) return;
+    } catch {
+      // The local server may need a moment to start.
+    }
+    await new Promise((resolve) => setTimeout(resolve, 500));
+  }
+  throw new Error('Локальный сервер MangaReader не запустился за 30 секунд.');
+}
+
+async function copyBundledModels(dataDirectory) {
+  await fs.mkdir(dataDirectory, { recursive: true });
+  for (const folder of ['.piper-models', '.silero-models']) {
+    const source = path.join(process.resourcesPath, folder);
+    const destination = path.join(dataDirectory, folder);
+    await fs.cp(source, destination, {
+      recursive: true,
+      force: false,
+      errorOnExist: false,
+    });
+  }
+}
+
+async function createMainWindow() {
+  const port = await getAvailablePort();
+  const url = `http://127.0.0.1:${port}`;
+
+  process.env.NODE_ENV = 'production';
+  process.env.PORT = String(port);
+  process.env.MANGAREADER_DATA_DIR = app.getPath('userData');
+
+  await copyBundledModels(process.env.MANGAREADER_DATA_DIR);
+  await import(pathToFileURL(path.join(app.getAppPath(), 'server.mjs')).href);
+  await waitForServer(url);
+
+  mainWindow = new BrowserWindow({
+    width: 1440,
+    height: 900,
+    minWidth: 960,
+    minHeight: 640,
+    autoHideMenuBar: true,
+    webPreferences: {
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+    },
+  });
+
+  await mainWindow.loadURL(url);
+  mainWindow.on('closed', () => {
+    mainWindow = null;
+  });
+}
+
+app.whenReady().then(async () => {
+  try {
+    await createMainWindow();
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    dialog.showErrorBox('MangaReader Studio', message);
+    app.quit();
+  }
+});
+
+app.on('activate', () => {
+  if (BrowserWindow.getAllWindows().length === 0) {
+    void createMainWindow();
+  }
+});
+
+app.on('window-all-closed', () => {
+  if (process.platform !== 'darwin') app.quit();
+});
