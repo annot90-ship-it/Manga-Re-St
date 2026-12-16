@@ -127,7 +127,7 @@ function requestPinnedAddress(
   url: URL,
   address: { address: string; family: number },
   init: RequestInit
-): Promise<Response> {
+): Promise<Awaited<ReturnType<typeof fetch>>> {
   return new Promise((resolve, reject) => {
     const headers = new Headers(init.headers);
     headers.set('Accept-Encoding', 'identity');
@@ -159,7 +159,7 @@ function requestPinnedAddress(
         ? null
         : Readable.toWeb(incoming) as ReadableStream;
       if (body === null) incoming.resume();
-      const response = new Response(body, {
+      const response = new globalThis.Response(body, {
         status,
         statusText: incoming.statusMessage,
         headers: responseHeaders,
@@ -172,7 +172,7 @@ function requestPinnedAddress(
   });
 }
 
-async function fetchExternalUrl(rawUrl: string, init: RequestInit = {}): Promise<Response> {
+async function fetchExternalUrl(rawUrl: string, init: RequestInit = {}): Promise<Awaited<ReturnType<typeof fetch>>> {
   let current = validateExternalUrl(rawUrl);
   for (let redirects = 0; redirects <= 5; redirects += 1) {
     const hostname = current.hostname.replace(/^\[|\]$/g, '');
