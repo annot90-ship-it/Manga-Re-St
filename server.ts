@@ -84,6 +84,7 @@ function isPrivateOrBlockedHost(hostname: string): boolean {
   if (lower.startsWith('::ffff:')) {
     const mapped = lower.slice(7);
     if (net.isIP(mapped) === 4) return isPrivateOrBlockedHost(mapped);
+    return true;
   }
 
   const ipType = net.isIP(lower);
@@ -99,12 +100,11 @@ function isPrivateOrBlockedHost(hostname: string): boolean {
       (p[0] === 203 && p[1] === 0 && p[2] === 113)
     ) return true;
   } else if (ipType === 6) {
+    const firstGroup = Number.parseInt(lower.split(':')[0] || '0', 16);
     if (
-      lower === '::' || lower === '::1' || /^fe[89ab]/.test(lower) ||
-      lower.startsWith('fc') || lower.startsWith('fd') ||
-      lower.startsWith('ff') || lower.startsWith('2001:db8:') ||
-      lower.startsWith('2001:0:') || lower.startsWith('2002:') ||
-      lower.startsWith('3fff:')
+      firstGroup < 0x2000 || firstGroup > 0x3fff ||
+      lower.startsWith('2001:db8:') || lower.startsWith('2001:0:') ||
+      lower.startsWith('2002:') || lower.startsWith('3fff:')
     ) return true;
   }
   return false;
