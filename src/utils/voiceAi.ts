@@ -300,7 +300,7 @@ export function analyzeDialogueLine(params: {
 
   // 6. Dialogue turn-taking alternation only inside real speech/spiky bubbles
   const isCharacterBubble = frameKind === 'speech' || frameKind === 'spiky';
-  if (isCharacterBubble && Math.abs(femaleScore - maleScore) < 0.5) {
+  if (isCharacterBubble && !hasFirstPersonPronoun && Math.abs(femaleScore - maleScore) < 0.5) {
     if (previousGender === 'female') {
       maleScore += 1.2;
       reasons.push('смена реплики диалога (после ж.р.)');

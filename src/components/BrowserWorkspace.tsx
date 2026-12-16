@@ -180,6 +180,7 @@ const BrowserWorkspaceContent: React.FC<BrowserWorkspaceProps> = ({
     }
     if (!element) {
       webviewRef.current = null;
+      setWebviewReady(false);
       return;
     }
     const view = element as BrowserWebviewElement;
@@ -1303,7 +1304,7 @@ const BrowserWorkspaceContent: React.FC<BrowserWorkspaceProps> = ({
           {React.createElement('webview' as any, {
             ref: attachWebviewRef,
             src: activeUrl === 'demo://manga' ? '/api/browser/demo-manga' : activeUrl,
-            useragent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/160.0.8195.19 Safari/537.36',
+            useragent: (typeof navigator !== 'undefined' ? navigator.userAgent : 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/160.0.8195.19 Safari/537.36').replace(/\sElectron\/[^\s]+/i, ''),
             partition: 'persist:mangareader',
             title: pageTitle,
             className: 'h-[660px] w-full bg-[#121318]',

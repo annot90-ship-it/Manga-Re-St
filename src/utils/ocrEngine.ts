@@ -199,7 +199,7 @@ function isValidComicText(text: string): boolean {
 function rejoinSpacedCharacters(text: string): string {
   const standaloneWords = new Set(['я', 'и', 'а', 'в', 'к', 'с', 'о', 'у']);
   return text.replace(
-    /(?<!\p{L})(?:\p{L}\s+){2,}\p{L}(?!\p{L})/gu,
+    /(?<!\p{L})(?:\p{L}\s+){1,}\p{L}(?!\p{L})/gu,
     (sequence) => {
       const letters = sequence.match(/\p{L}/gu) ?? [];
       if (letters.every((letter) => standaloneWords.has(letter.toLowerCase()))) {
@@ -292,7 +292,7 @@ function joinClusterLines(items: RawBox[]): string {
       out += (out ? ' ' : '') + t;
     }
   }
-  return out.replace(/\s+/g, ' ').trim();
+  return rejoinSpacedCharacters(out.replace(/\s+/g, ' ').trim());
 }
 
 function clusterAndSortBoxes(
