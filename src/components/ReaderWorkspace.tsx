@@ -90,10 +90,6 @@ interface ReaderWorkspaceProps {
 
 const LANG_OPTIONS: { value: OcrLanguage; label: string }[] = [
   { value: 'rus', label: 'Русский (rus)' },
-  { value: 'eng', label: 'English (eng)' },
-  { value: 'kor', label: 'Корейский (한국어)' },
-  { value: 'jpn', label: 'Японский (日本語)' },
-  { value: 'chi_sim', label: 'Китайский (中文)' },
 ];
 
 const DIRECTION_OPTIONS: { value: ReadingDirection; label: string }[] = [

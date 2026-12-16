@@ -168,11 +168,11 @@ export function loadVoiceProfiles(): VoiceProfilesMap {
       };
     }
     const parsed = JSON.parse(legacyStr) as Partial<VoiceProfilesMap>;
-    const migratedFemale = sanitizeRoleProfile(parsed.female, DEFAULT_VOICE_PROFILES.female);
+    const migratedFemale = sanitizeRoleProfile(parsed.female, DEFAULT_VOICE_PROFILES.female, 'female');
     const migrated: VoiceProfilesMap = {
       female: migratedFemale,
-      male: sanitizeRoleProfile(parsed.male, DEFAULT_VOICE_PROFILES.male),
-      neutral: sanitizeRoleProfile(parsed.neutral, DEFAULT_VOICE_PROFILES.neutral),
+      male: sanitizeRoleProfile(parsed.male, DEFAULT_VOICE_PROFILES.male, 'male'),
+      neutral: sanitizeRoleProfile(parsed.neutral, DEFAULT_VOICE_PROFILES.neutral, 'neutral'),
     };
     window.localStorage.setItem(STORAGE_KEY, JSON.stringify(migrated));
     return migrated;
