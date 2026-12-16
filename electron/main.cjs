@@ -2,7 +2,6 @@ const { app, BrowserWindow, dialog } = require('electron');
 const fs = require('node:fs/promises');
 const net = require('node:net');
 const path = require('node:path');
-const { pathToFileURL } = require('node:url');
 
 let mainWindow;
 
@@ -57,7 +56,7 @@ async function createMainWindow() {
   process.env.MANGAREADER_DATA_DIR = app.getPath('userData');
 
   await copyBundledModels(process.env.MANGAREADER_DATA_DIR);
-  await import(pathToFileURL(path.join(app.getAppPath(), 'server.mjs')).href);
+  require(path.join(app.getAppPath(), 'server.cjs'));
   await waitForServer(url);
 
   mainWindow = new BrowserWindow({

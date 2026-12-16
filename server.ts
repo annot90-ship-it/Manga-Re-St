@@ -8,10 +8,12 @@ import path from 'node:path';
 import { Readable } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = path.dirname(__filename);
+const currentFilename =
+  typeof __filename !== 'undefined' ? __filename : fileURLToPath(import.meta.url);
+const currentDirname =
+  typeof __dirname !== 'undefined' ? __dirname : path.dirname(currentFilename);
 
-const MODEL_DATA_DIR = process.env.MANGAREADER_DATA_DIR || __dirname;
+const MODEL_DATA_DIR = process.env.MANGAREADER_DATA_DIR || currentDirname;
 const PIPER_MODELS_DIR = path.join(MODEL_DATA_DIR, '.piper-models');
 const SILERO_MODELS_DIR = path.join(MODEL_DATA_DIR, '.silero-models');
 
@@ -138,9 +140,9 @@ const BROWSER_USER_AGENT =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
 
 function resolveStaticDir(publicSubdir: string): string {
-  const pubPath = path.join(__dirname, 'public', publicSubdir);
+  const pubPath = path.join(currentDirname, 'public', publicSubdir);
   if (fs.existsSync(pubPath)) return pubPath;
-  return path.join(__dirname, 'dist', publicSubdir);
+  return path.join(currentDirname, 'dist', publicSubdir);
 }
 
 async function startServer() {
@@ -174,7 +176,7 @@ async function startServer() {
     express.static(
       fs.existsSync(resolveStaticDir('ort'))
         ? resolveStaticDir('ort')
-        : path.join(__dirname, 'node_modules/onnxruntime-web/dist'),
+        : path.join(currentDirname, 'node_modules/onnxruntime-web/dist'),
       {
         maxAge: '30d',
         setHeaders: (res, filePath) => {
@@ -189,9 +191,9 @@ async function startServer() {
   );
 
   // Serve sample comic images for built-in browser demo page
-  const sampleAssetsDir = fs.existsSync(path.join(__dirname, 'src/assets/images'))
-    ? path.join(__dirname, 'src/assets/images')
-    : path.join(__dirname, 'dist/src/assets/images');
+  const sampleAssetsDir = fs.existsSync(path.join(currentDirname, 'src/assets/images'))
+    ? path.join(currentDirname, 'src/assets/images')
+    : path.join(currentDirname, 'dist/src/assets/images');
   app.use(
     '/sample-assets',
     express.static(sampleAssetsDir, {
@@ -948,7 +950,7 @@ async function startServer() {
     });
     app.use(vite.middlewares);
   } else {
-    const distDir = path.join(__dirname, 'dist');
+    const distDir = path.join(currentDirname, 'dist');
     app.use(express.static(distDir));
     app.get('/{*splat}', (_req: Request, res: Response) => {
       res.sendFile(path.join(distDir, 'index.html'));

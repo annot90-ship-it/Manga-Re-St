@@ -3,6 +3,7 @@ build/
 dist/
 release/
 server.mjs
+server.cjs
 coverage/
 .DS_Store
 *.log

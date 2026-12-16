@@ -8,10 +8,10 @@
     "dev": "tsx server.ts",
     "build": "vite build",
     "prefetch-models": "node scripts/prefetch-models.mjs",
-    "build:desktop": "node scripts/prefetch-models.mjs && npm run build && esbuild server.ts --bundle --platform=node --format=esm --packages=external --outfile=server.mjs && electron-builder --win nsis --publish never",
+    "build:desktop": "node scripts/prefetch-models.mjs && npm run build && esbuild server.ts --bundle --platform=node --format=cjs --external:vite --outfile=server.cjs && electron-builder --win nsis --publish never",
     "start": "node server.ts",
     "preview": "vite preview --host 0.0.0.0 --port 3000",
-    "clean": "rm -rf dist server.mjs release",
+    "clean": "rm -rf dist server.mjs server.cjs release",
     "lint": "tsc --noEmit"
   },
   "dependencies": {
@@ -47,12 +47,13 @@
     },
     "files": [
       "dist/**/*",
-      "server.mjs",
+      "server.cjs",
       "electron/main.cjs",
       "package.json",
       "public/ort/**/*",
       "public/piper/**/*",
-      "public/tessdata/**/*"
+      "public/tessdata/**/*",
+      "!node_modules/**/*"
     ],
     "extraResources": [
       {
