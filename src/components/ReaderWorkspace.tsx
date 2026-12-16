@@ -308,6 +308,19 @@ export const ReaderWorkspace: React.FC<ReaderWorkspaceProps> = ({
   const scannedBandsRef = useRef<Map<string, { y0: number; y1: number }[]>>(
     new Map()
   );
+  const ocrCacheOrderRef = useRef<Map<string, true>>(new Map());
+  const touchOcrCacheKey = (key: string) => {
+    const order = ocrCacheOrderRef.current;
+    order.delete(key);
+    order.set(key, true);
+    while (order.size > 6) {
+      const oldest = order.keys().next().value;
+      if (oldest === undefined) break;
+      order.delete(oldest);
+      ocrCacheRef.current.delete(oldest);
+      scannedBandsRef.current.delete(oldest);
+    }
+  };
   const bandInFlightRef = useRef<Map<string, Promise<OcrGroupedBlock[]>>>(
     new Map()
   );
@@ -382,6 +395,7 @@ export const ReaderWorkspace: React.FC<ReaderWorkspaceProps> = ({
 
     const cacheKey = `${activePage.id}:${ocrLang}:${contrastPreview}`;
     const cached = ocrCacheRef.current.get(cacheKey) || null;
+    if (cached) touchOcrCacheKey(cacheKey);
     setOcrResult(cached);
     setScanStatus(
       liveReadingRef.current
@@ -518,6 +532,7 @@ export const ReaderWorkspace: React.FC<ReaderWorkspaceProps> = ({
           bands = [];
           scannedBandsRef.current.set(cacheKey, bands);
         }
+        touchOcrCacheKey(cacheKey);
 
         const wantStart = Math.max(0, Math.floor(rangeY0));
         const wantEnd = Math.min(tileSet.totalHeight, Math.ceil(rangeY1));
@@ -655,6 +670,7 @@ export const ReaderWorkspace: React.FC<ReaderWorkspaceProps> = ({
               groupedBlocks: reindexedBlocks,
               elapsedMs: mergedResult.elapsedMs + stripRes.elapsedMs,
             };
+            touchOcrCacheKey(cacheKey);
             ocrCacheRef.current.set(cacheKey, mergedResult);
             if (activePageRef.current?.id === page.id) {
               setOcrResult(mergedResult);
@@ -1140,6 +1156,7 @@ export const ReaderWorkspace: React.FC<ReaderWorkspaceProps> = ({
         },
       });
       const cacheKey = `${activePage.id}:${ocrLang}:${contrastPreview}`;
+      touchOcrCacheKey(cacheKey);
       ocrCacheRef.current.set(cacheKey, result);
       setOcrResult(result);
       setIsScanning(false);
@@ -1243,6 +1260,7 @@ export const ReaderWorkspace: React.FC<ReaderWorkspaceProps> = ({
     const cacheKey = `${activePage.id}:${ocrLang}:${contrastPreview}`;
     ocrCacheRef.current.delete(cacheKey);
     scannedBandsRef.current.delete(cacheKey);
+    ocrCacheOrderRef.current.delete(cacheKey);
     setScanStatus('Добавлены реплики для сцены. Нажмите «Воспроизвести» или «Распознать и озвучить».');
   };
 
