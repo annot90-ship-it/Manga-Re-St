@@ -106,6 +106,7 @@ export const BrowserWorkspace: React.FC<BrowserWorkspaceProps> = ({
   const [manualBmCategory, setManualBmCategory] = useState<'manga' | 'site'>('manga');
 
   const [isLoadingPage, setIsLoadingPage] = useState(false);
+  const [iframeLoading, setIframeLoading] = useState(true);
   const [pageError, setPageError] = useState<string | null>(null);
   const [extractedImages, setExtractedImages] = useState<ExtractedImageItem[]>([]);
   const [extractedVideos, setExtractedVideos] = useState<ExtractedVideoItem[]>([]);
@@ -220,6 +221,7 @@ export const BrowserWorkspace: React.FC<BrowserWorkspaceProps> = ({
 
     setUrlInput(normalized);
     setActiveUrl(normalized);
+    setIframeLoading(true);
     setBookmarkEditorOpen(false);
     if (subMode === 'bookmarks') {
       setSubMode('webpage');
@@ -396,6 +398,10 @@ export const BrowserWorkspace: React.FC<BrowserWorkspaceProps> = ({
       if (!ev.data || typeof ev.data !== 'object') return;
       if (ev.data.type === 'MANGAREADER_NAVIGATE' && typeof ev.data.url === 'string') {
         navigateTo(ev.data.url);
+      } else if (ev.data.type === 'MANGAREADER_START_SCREEN_CAPTURE') {
+        void handleStartScreenCapture();
+      } else if (ev.data.type === 'MANGAREADER_SWITCH_IMAGES') {
+        setSubMode('images');
       } else if (
         ev.data.type === 'MANGAREADER_CAPTURE_IMAGE' &&
         typeof ev.data.src === 'string'
@@ -1143,13 +1149,20 @@ export const BrowserWorkspace: React.FC<BrowserWorkspaceProps> = ({
       {/* Viewport Area */}
       {subMode === 'webpage' && (
         <div className="relative overflow-hidden rounded-xl border border-[#E5E0D8] bg-[#121318] dark:border-[#23262F]">
+          {iframeLoading && (
+            <div className="pointer-events-none absolute inset-x-0 top-0 z-10 flex items-center gap-2 bg-[#121318]/90 px-4 py-2 text-xs text-[#F2EFE9]">
+              <RefreshCw className="h-3.5 w-3.5 animate-spin text-[#D9381E]" />
+              <span>Загрузка страницы манги...</span>
+            </div>
+          )}
           <iframe
             key={`${activeUrl}-${reloadNonce}`}
             ref={iframeRef}
             src={proxyIframeSrc}
             title={pageTitle}
-            sandbox="allow-same-origin allow-scripts allow-forms"
+            sandbox="allow-same-origin allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox"
             onLoad={() => {
+              setIframeLoading(false);
               iframeRef.current?.contentWindow?.postMessage(
                 {
                   type: 'MANGAREADER_SET_PICKER',
@@ -1158,7 +1171,7 @@ export const BrowserWorkspace: React.FC<BrowserWorkspaceProps> = ({
                 '*'
               );
             }}
-            className="h-[660px] w-full bg-white dark:bg-[#121318]"
+            className="h-[660px] w-full bg-[#121318]"
           />
 
           {snippingActive && (

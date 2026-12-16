@@ -1,4 +1,4 @@
-import { createWorker } from 'tesseract.js';
+import { createWorker, type Worker } from 'tesseract.js';
 import type {
   BubbleOverlay,
   ComicOrigin,
@@ -10,7 +10,154 @@ import type {
   PipelineMode,
   ReadingDirection,
 } from '../types/manga';
+import { drawTileSetRegion, type CanvasTileSet } from './canvasCompositor';
 import { analyzeDialogueLine, type SpeakerGender } from './voiceAi';
+
+export type OcrCanvasSource = HTMLCanvasElement | CanvasTileSet;
+
+function isTileSet(src: OcrCanvasSource): src is CanvasTileSet {
+  return 'tiles' in src && Array.isArray(src.tiles);
+}
+
+function getSourceDims(src: OcrCanvasSource): { width: number; height: number } {
+  return isTileSet(src)
+    ? { width: src.width, height: src.totalHeight }
+    : { width: src.width, height: src.height };
+}
+
+function drawSourceRegion(
+  src: OcrCanvasSource,
+  sx: number,
+  sy: number,
+  sw: number,
+  sh: number,
+  ctx: CanvasRenderingContext2D,
+  dx: number,
+  dy: number,
+  dw: number,
+  dh: number
+): void {
+  if (isTileSet(src)) {
+    drawTileSetRegion(src, sx, sy, sw, sh, ctx, dx, dy, dw, dh);
+  } else {
+    ctx.drawImage(src, sx, sy, sw, sh, dx, dy, dw, dh);
+  }
+}
+
+// Persistent hot Tesseract worker pool per language
+const workerPool = new Map<string, Promise<Worker>>();
+const workerQueue = new Map<string, Promise<unknown>>();
+let activeProgressCb: ((status: string, progress: number) => void) | null = null;
+
+async function getHotOcrWorker(lang: string): Promise<Worker> {
+  const existing = workerPool.get(lang);
+  if (existing) return existing;
+
+  const isBundledLang = lang === 'rus' || lang === 'eng';
+  const task = createWorker(lang, 1, {
+    ...(isBundledLang ? { langPath: '/tessdata' } : {}),
+    logger: (m) => {
+      if (!activeProgressCb) return;
+      if (m.status === 'recognizing text') {
+        activeProgressCb(
+          'Распознавание текста в облачках...',
+          0.35 + m.progress * 0.55
+        );
+      } else if (m.status.includes('loading')) {
+        activeProgressCb('Загрузка языковой модели OCR...', 0.2);
+      }
+    },
+  }).catch((err) => {
+    workerPool.delete(lang);
+    throw err;
+  });
+
+  workerPool.set(lang, task);
+  return task;
+}
+
+function enqueueOcrTask<T>(lang: string, fn: (worker: Worker) => Promise<T>): Promise<T> {
+  const prev = workerQueue.get(lang) || Promise.resolve();
+  const next = prev
+    .catch(() => {})
+    .then(async () => {
+      const worker = await getHotOcrWorker(lang);
+      try {
+        return await fn(worker);
+      } catch (err) {
+        // Evict broken worker if WASM crashed; otherwise reuse
+        const msg = err instanceof Error ? err.message : '';
+        if (/terminate|worker|crash|memory/i.test(msg)) {
+          workerPool.delete(lang);
+          void worker.terminate().catch(() => {});
+        }
+        throw err;
+      }
+    });
+  workerQueue.set(lang, next);
+  return next;
+}
+
+export async function warmUpOcrWorker(lang: OcrLanguage = 'rus'): Promise<void> {
+  try {
+    await enqueueOcrTask(lang, async () => undefined);
+  } catch {
+    // Warmup errors are non-fatal; OCR retries when requested
+  }
+}
+
+/**
+ * Finds a quiet horizontal seam near targetY so OCR strip boundaries do not slice bubbles in half.
+ */
+export function findQuietGutterY(
+  src: OcrCanvasSource,
+  targetY: number,
+  searchHalfRange = 140
+): number {
+  const { width, height } = getSourceDims(src);
+  const clamped = Math.max(0, Math.min(height, Math.round(targetY)));
+  if (clamped <= 24 || clamped >= height - 24) return clamped;
+
+  const y0 = Math.max(0, clamped - searchHalfRange);
+  const y1 = Math.min(height, clamped + searchHalfRange);
+  const scanH = y1 - y0;
+  if (scanH < 16) return clamped;
+
+  const sampleW = 160;
+  const sampleCanvas = document.createElement('canvas');
+  sampleCanvas.width = sampleW;
+  sampleCanvas.height = scanH;
+  const ctx = sampleCanvas.getContext('2d');
+  if (!ctx) return clamped;
+
+  drawSourceRegion(src, 0, y0, width, scanH, ctx, 0, 0, sampleW, scanH);
+  const data = ctx.getImageData(0, 0, sampleW, scanH).data;
+
+  let bestY = clamped;
+  let bestScore = Infinity;
+
+  for (let row = 2; row < scanH - 2; row += 2) {
+    let rowDiff = 0;
+    const rowOff = row * sampleW * 4;
+    const prevOff = (row - 2) * sampleW * 4;
+    for (let x = 4; x < sampleW - 4; x += 2) {
+      const idx = rowOff + x * 4;
+      const pidx = prevOff + x * 4;
+      const g = data[idx] * 0.3 + data[idx + 1] * 0.59 + data[idx + 2] * 0.11;
+      const gx = data[idx - 8] * 0.3 + data[idx - 7] * 0.59 + data[idx - 6] * 0.11;
+      const gy = data[pidx] * 0.3 + data[pidx + 1] * 0.59 + data[pidx + 2] * 0.11;
+      rowDiff += Math.abs(g - gx) + Math.abs(g - gy);
+    }
+    const distancePenalty = Math.abs(y0 + row - clamped) * 0.35;
+    const score = rowDiff + distancePenalty;
+    if (score < bestScore) {
+      bestScore = score;
+      bestY = y0 + row;
+    }
+  }
+
+  return bestY;
+}
 
 function isValidComicText(text: string): boolean {
   const trimmed = text.trim();
@@ -19,7 +166,17 @@ function isValidComicText(text: string): boolean {
   if (letters.length < 2) return false;
   const nonSpace = trimmed.replace(/\s+/g, '');
   const letterRatio = letters.length / Math.max(1, nonSpace.length);
-  return letterRatio >= 0.45;
+  if (letterRatio < 0.42) return false;
+
+  // Reject pure vertical line / screentone artifacts like "III", "lll", "|||", "ooo" when mixed with symbols
+  if (
+    letters.length <= 4 &&
+    /^[Il|!1.;:,_-]+$/i.test(nonSpace) &&
+    !/^(иль|или|ли)$/i.test(nonSpace)
+  ) {
+    return false;
+  }
+  return true;
 }
 
 function cleanLine(raw: string, mode: PipelineMode): string {
@@ -34,7 +191,7 @@ function cleanLine(raw: string, mode: PipelineMode): string {
       .join(' ');
     return s.trim();
   }
-  return s.replace(/[|_~^]/g, '').trim();
+  return s.replace(/[|_~^]/g, '').replace(/\s+/g, ' ').trim();
 }
 
 interface RawBox {
@@ -43,6 +200,43 @@ interface RawBox {
   bbox: { x0: number; y0: number; x1: number; y1: number };
   speakerName?: string;
   isNarrationBox?: boolean;
+}
+
+function boxIoU(
+  a: { x0: number; y0: number; x1: number; y1: number },
+  b: { x0: number; y0: number; x1: number; y1: number }
+): number {
+  const interX = Math.max(0, Math.min(a.x1, b.x1) - Math.max(a.x0, b.x0));
+  const interY = Math.max(0, Math.min(a.y1, b.y1) - Math.max(a.y0, b.y0));
+  if (interX <= 0 || interY <= 0) return 0;
+  const inter = interX * interY;
+  const areaA = Math.max(1, (a.x1 - a.x0) * (a.y1 - a.y0));
+  const areaB = Math.max(1, (b.x1 - b.x0) * (b.y1 - b.y0));
+  return inter / Math.min(areaA, areaB);
+}
+
+function mergeDualPassBoxes(primary: RawBox[], secondary: RawBox[]): RawBox[] {
+  const merged: RawBox[] = [...primary];
+  for (const cand of secondary) {
+    const overlapIdx = merged.findIndex((m) => boxIoU(m.bbox, cand.bbox) > 0.35);
+    if (overlapIdx === -1) {
+      merged.push(cand);
+    } else {
+      const existing = merged[overlapIdx];
+      // Prefer whichever box has cleaner/higher confidence + more real letters
+      const existingLetters = (existing.text.match(/\p{L}/gu) ?? []).length;
+      const candLetters = (cand.text.match(/\p{L}/gu) ?? []).length;
+      const candScore = cand.confidence + Math.min(18, candLetters * 1.5);
+      const existScore = existing.confidence + Math.min(18, existingLetters * 1.5);
+      if (candScore > existScore + 4) {
+        merged[overlapIdx] = {
+          ...cand,
+          isNarrationBox: cand.isNarrationBox || existing.isNarrationBox,
+        };
+      }
+    }
+  }
+  return merged;
 }
 
 function clusterAndSortBoxes(
@@ -146,7 +340,7 @@ function clusterAndSortBoxes(
     return { lines, groupedBlocks };
   }
 
-  // Fixed Pipeline: cluster nearby lines into speech-bubble groups
+  // Fixed Pipeline: cluster nearby lines inside each bubble/caption box without merging distant bubbles
   const clusters: RawBox[][] = [];
   const used = new Set<number>();
 
@@ -161,11 +355,14 @@ function clusterAndSortBoxes(
       const curr = rawBoxes[idx];
       cluster.push(curr);
 
-      const currH = Math.max(16, curr.bbox.y1 - curr.bbox.y0);
+      const currH = Math.max(14, curr.bbox.y1 - curr.bbox.y0);
       for (let j = 0; j < rawBoxes.length; j++) {
         if (used.has(j)) continue;
         const cand = rawBoxes[j];
-        const candH = Math.max(16, cand.bbox.y1 - cand.bbox.y0);
+        // Don't merge dark narration boxes with white speech bubbles
+        if (Boolean(curr.isNarrationBox) !== Boolean(cand.isNarrationBox)) continue;
+
+        const candH = Math.max(14, cand.bbox.y1 - cand.bbox.y0);
         const refH = Math.max(currH, candH);
 
         const xOverlap =
@@ -178,8 +375,14 @@ function clusterAndSortBoxes(
           0,
           Math.max(curr.bbox.x0 - cand.bbox.x1, cand.bbox.x0 - curr.bbox.x1)
         );
+        const sameRow =
+          Math.abs((curr.bbox.y0 + curr.bbox.y1) / 2 - (cand.bbox.y0 + cand.bbox.y1) / 2) <
+          refH * 0.55;
 
-        if ((xOverlap > -refH * 0.4 && yDist < refH * 1.4) || (yDist === 0 && xDist < refH * 1.1)) {
+        if (
+          (xOverlap > -refH * 0.35 && yDist < refH * 1.15) ||
+          (sameRow && xDist < refH * 1.1)
+        ) {
           used.add(j);
           queue.push(j);
         }
@@ -190,9 +393,11 @@ function clusterAndSortBoxes(
 
   const bubbleInfos = clusters.map((items) => {
     items.sort((a, b) => {
+      const aCy = (a.bbox.y0 + a.bbox.y1) / 2;
+      const bCy = (b.bbox.y0 + b.bbox.y1) / 2;
       const avgH = ((a.bbox.y1 - a.bbox.y0) + (b.bbox.y1 - b.bbox.y0)) / 2;
-      if (Math.abs(a.bbox.y0 - b.bbox.y0) > avgH * 0.45) {
-        return a.bbox.y0 - b.bbox.y0;
+      if (Math.abs(aCy - bCy) > avgH * 0.52) {
+        return aCy - bCy;
       }
       return direction === 'rtl' ? b.bbox.x1 - a.bbox.x1 : a.bbox.x0 - b.bbox.x0;
     });
@@ -207,14 +412,14 @@ function clusterAndSortBoxes(
 
   bubbleInfos.sort((a, b) => {
     if (direction === 'vertical') {
-      if (Math.abs(a.minY - b.minY) > 65) return a.minY - b.minY;
+      if (Math.abs(a.minY - b.minY) > 26) return a.minY - b.minY;
       return a.minX - b.minX;
     }
     if (direction === 'rtl') {
-      if (Math.abs(a.minY - b.minY) > 120) return a.minY - b.minY;
+      if (Math.abs(a.minY - b.minY) > 100) return a.minY - b.minY;
       return b.maxX - a.maxX;
     }
-    if (Math.abs(a.minY - b.minY) > 120) return a.minY - b.minY;
+    if (Math.abs(a.minY - b.minY) > 100) return a.minY - b.minY;
     return a.minX - b.minX;
   });
 
@@ -225,7 +430,12 @@ function clusterAndSortBoxes(
 
   bubbleInfos.forEach((bubble, bIdx) => {
     const groupNum = bIdx + 1;
-    const text = bubble.items.map((i) => i.text).join(' ').trim();
+    const text = bubble.items
+      .map((i) => i.text)
+      .join(' ')
+      .replace(/-\s+/g, '')
+      .replace(/\s+/g, ' ')
+      .trim();
     const avgConf = Math.round(
       bubble.items.reduce((acc, i) => acc + i.confidence, 0) / bubble.items.length
     );
@@ -278,13 +488,14 @@ function clusterAndSortBoxes(
 }
 
 function cropBubbleCanvas(
-  sourceCanvas: HTMLCanvasElement,
+  source: OcrCanvasSource,
   bubble: BubbleOverlay
 ): { crop: HTMLCanvasElement; offsetX: number; offsetY: number } {
-  const bx = Math.max(0, Math.round(bubble.x * sourceCanvas.width));
-  const by = Math.max(0, Math.round(bubble.y * sourceCanvas.height));
-  const bw = Math.max(20, Math.round(bubble.w * sourceCanvas.width));
-  const bh = Math.max(20, Math.round(bubble.h * sourceCanvas.height));
+  const { width, height } = getSourceDims(source);
+  const bx = Math.max(0, Math.round(bubble.x * width));
+  const by = Math.max(0, Math.round(bubble.y * height));
+  const bw = Math.max(20, Math.round(bubble.w * width));
+  const bh = Math.max(20, Math.round(bubble.h * height));
   const pad = 12;
 
   const crop = document.createElement('canvas');
@@ -294,13 +505,147 @@ function cropBubbleCanvas(
   if (ctx) {
     ctx.fillStyle = '#FFFFFF';
     ctx.fillRect(0, 0, crop.width, crop.height);
-    ctx.drawImage(sourceCanvas, bx, by, bw, bh, pad, pad, bw, bh);
+    drawSourceRegion(source, bx, by, bw, bh, ctx, pad, pad, bw, bh);
   }
   return { crop, offsetX: bx - pad, offsetY: by - pad };
 }
 
+/**
+ * Prepares an upscaled high-contrast canvas for normal text AND detects whether
+ * the slice contains dark narration/caption boxes (white text on black background).
+ */
+function prepareUpscaledSliceForOcr(
+  source: OcrCanvasSource,
+  ry0: number,
+  ry1: number
+): {
+  normalCanvas: HTMLCanvasElement;
+  invertedDarkBoxCanvas: HTMLCanvasElement | null;
+  scale: number;
+  offsetY: number;
+} {
+  const { width, height } = getSourceDims(source);
+  const clampedY0 = Math.max(0, Math.floor(ry0));
+  const clampedY1 = Math.min(height, Math.ceil(ry1));
+  const sliceH = Math.max(32, clampedY1 - clampedY0);
+
+  // Upscale 1.65x (capped at 2200px wide) so small bubbles like "Ах" or "потолок" recognize cleanly
+  const scale = width < 1350 ? Math.min(1.85, 2200 / Math.max(1, width)) : 1.4;
+  const outW = Math.round(width * scale);
+  const outH = Math.round(sliceH * scale);
+
+  const normalCanvas = document.createElement('canvas');
+  normalCanvas.width = outW;
+  normalCanvas.height = outH;
+  const nCtx = normalCanvas.getContext('2d');
+  if (nCtx) {
+    nCtx.imageSmoothingEnabled = true;
+    nCtx.imageSmoothingQuality = 'high';
+    drawSourceRegion(source, 0, clampedY0, width, sliceH, nCtx, 0, 0, outW, outH);
+  }
+
+  // Analyze row blocks for dark-box white text + gently enhance normal canvas contrast
+  let invertedDarkBoxCanvas: HTMLCanvasElement | null = null;
+  if (nCtx) {
+    const imgData = nCtx.getImageData(0, 0, outW, outH);
+    const d = imgData.data;
+
+    // Sample down on 16x16 grid to detect dark caption regions without scanning full photo noise
+    const cell = 16;
+    const cols = Math.ceil(outW / cell);
+    const rows = Math.ceil(outH / cell);
+    const darkCellMask = new Uint8Array(cols * rows);
+    let darkCellHits = 0;
+
+    for (let cy = 0; cy < rows; cy++) {
+      for (let cx = 0; cx < cols; cx++) {
+        let darkPx = 0;
+        let brightPx = 0;
+        let samples = 0;
+        const pxStart = cx * cell;
+        const pyStart = cy * cell;
+        const pxEnd = Math.min(outW, pxStart + cell);
+        const pyEnd = Math.min(outH, pyStart + cell);
+
+        for (let y = pyStart; y < pyEnd; y += 2) {
+          for (let x = pxStart; x < pxEnd; x += 2) {
+            const idx = (y * outW + x) * 4;
+            const lum = d[idx] * 0.3 + d[idx + 1] * 0.59 + d[idx + 2] * 0.11;
+            if (lum < 58) darkPx++;
+            else if (lum > 185) brightPx++;
+            samples++;
+          }
+        }
+        // Dark box with white lettering: mostly dark surround + noticeable white strokes
+        if (samples > 0 && darkPx / samples >= 0.45 && brightPx >= 2) {
+          darkCellMask[cy * cols + cx] = 1;
+          darkCellHits++;
+        }
+      }
+    }
+
+    if (darkCellHits >= 4) {
+      // Dilate dark mask by 2 cells so entire dark caption rectangles are captured cleanly
+      const dilated = new Uint8Array(cols * rows);
+      for (let cy = 0; cy < rows; cy++) {
+        for (let cx = 0; cx < cols; cx++) {
+          if (!darkCellMask[cy * cols + cx]) continue;
+          for (let dy = -2; dy <= 2; dy++) {
+            for (let dx = -2; dx <= 2; dx++) {
+              const ny = cy + dy;
+              const nx = cx + dx;
+              if (ny >= 0 && ny < rows && nx >= 0 && nx < cols) {
+                dilated[ny * cols + nx] = 1;
+              }
+            }
+          }
+        }
+      }
+
+      const invCanvas = document.createElement('canvas');
+      invCanvas.width = outW;
+      invCanvas.height = outH;
+      const iCtx = invCanvas.getContext('2d');
+      if (iCtx) {
+        const invData = iCtx.createImageData(outW, outH);
+        const out = invData.data;
+        for (let y = 0; y < outH; y++) {
+          const cy = Math.floor(y / cell);
+          for (let x = 0; x < outW; x++) {
+            const cx = Math.floor(x / cell);
+            const idx = (y * outW + x) * 4;
+            if (dilated[cy * cols + cx]) {
+              const lum = d[idx] * 0.3 + d[idx + 1] * 0.59 + d[idx + 2] * 0.11;
+              // White lettering (lum > 155) becomes crisp dark ink; dark box (< 90) becomes white paper
+              const inv = Math.max(0, Math.min(255, (255 - lum - 128) * 1.65 + 128));
+              out[idx] = inv;
+              out[idx + 1] = inv;
+              out[idx + 2] = inv;
+              out[idx + 3] = 255;
+            } else {
+              out[idx] = 255;
+              out[idx + 1] = 255;
+              out[idx + 2] = 255;
+              out[idx + 3] = 255;
+            }
+          }
+        }
+        iCtx.putImageData(invData, 0, 0);
+        invertedDarkBoxCanvas = invCanvas;
+      }
+    }
+  }
+
+  return {
+    normalCanvas,
+    invertedDarkBoxCanvas,
+    scale,
+    offsetY: clampedY0,
+  };
+}
+
 export async function runComicOcr(params: {
-  canvas: HTMLCanvasElement;
+  canvas: OcrCanvasSource;
   page: ComicPage;
   lang: OcrLanguage;
   direction: ReadingDirection;
@@ -308,7 +653,8 @@ export async function runComicOcr(params: {
   regionY?: { y0: number; y1: number };
   onProgress?: (status: string, progress: number) => void;
 }): Promise<OcrRunResult> {
-  const { canvas, page, lang, direction, mode, regionY, onProgress } = params;
+  const { canvas: source, page, lang, direction, mode, regionY, onProgress } = params;
+  const { width: srcW, height: srcH } = getSourceDims(source);
   const start = performance.now();
   const warnings: string[] = [];
 
@@ -320,124 +666,175 @@ export async function runComicOcr(params: {
 
   let rawBoxes: RawBox[] = [];
   const hasKnownBubbles = Boolean(page.bubbles && page.bubbles.length > 0);
+  const activeLang = mode === 'legacy' ? 'rus' : lang;
 
   try {
-    onProgress?.('Инициализация Tesseract OCR...', 0.15);
-    const activeLang = mode === 'legacy' ? 'rus' : lang;
-    const isBundledLang = activeLang === 'rus' || activeLang === 'eng';
-    const worker = await createWorker(activeLang, 1, {
-      ...(isBundledLang ? { langPath: '/tessdata' } : {}),
-      logger: (m) => {
-        if (m.status === 'recognizing text') {
-          onProgress?.('Распознавание текста в облачках...', 0.35 + m.progress * 0.55);
-        } else if (m.status.includes('loading')) {
-          onProgress?.('Загрузка языковой модели OCR...', 0.25);
-        }
-      },
-    });
+    onProgress?.('Подготовка OCR движка...', 0.15);
 
-    const timeoutPromise = new Promise<never>((_, reject) =>
-      setTimeout(() => reject(new Error('OCR timeout')), 20000)
-    );
+    const extracted = await enqueueOcrTask(activeLang, async (worker) => {
+      activeProgressCb = onProgress ?? null;
+      try {
+        const timeoutPromise = (ms: number) =>
+          new Promise<never>((_, reject) =>
+            setTimeout(() => reject(new Error('OCR timeout')), ms)
+          );
 
-    if (hasKnownBubbles && page.bubbles) {
-      for (let i = 0; i < page.bubbles.length; i++) {
-        const bubble = page.bubbles[i];
-        onProgress?.(
-          `Чтение облачка ${i + 1} из ${page.bubbles.length}...`,
-          0.35 + ((i + 1) / page.bubbles.length) * 0.55
-        );
-        const { crop, offsetX, offsetY } = cropBubbleCanvas(canvas, bubble);
-        const result = await Promise.race([
-          worker.recognize(crop, {}, { blocks: true }),
-          timeoutPromise,
-        ]);
+        if (hasKnownBubbles && page.bubbles) {
+          const collected: RawBox[] = [];
+          for (let i = 0; i < page.bubbles.length; i++) {
+            const bubble = page.bubbles[i];
+            onProgress?.(
+              `Чтение облачка ${i + 1} из ${page.bubbles.length}...`,
+              0.3 + ((i + 1) / page.bubbles.length) * 0.6
+            );
+            const { crop, offsetX, offsetY } = cropBubbleCanvas(source, bubble);
+            const result = await Promise.race([
+              worker.recognize(crop, {}, { blocks: true }),
+              timeoutPromise(18000),
+            ]);
 
-        const bubbleLines: RawBox[] = [];
-        for (const block of result.data.blocks ?? []) {
-          for (const para of block.paragraphs) {
-            for (const line of para.lines) {
-              const cleaned = cleanLine(line.text, mode);
-              if (!isValidComicText(cleaned)) continue;
-              if (line.confidence < 50) continue;
-              bubbleLines.push({
-                text: cleaned,
-                confidence: line.confidence,
+            const bubbleLines: RawBox[] = [];
+            for (const block of result.data.blocks ?? []) {
+              for (const para of block.paragraphs) {
+                for (const line of para.lines) {
+                  const cleaned = cleanLine(line.text, mode);
+                  if (!isValidComicText(cleaned)) continue;
+                  if (line.confidence < 38) continue;
+                  bubbleLines.push({
+                    text: cleaned,
+                    confidence: line.confidence,
+                    bbox: {
+                      x0: Math.max(0, offsetX + line.bbox.x0),
+                      y0: Math.max(0, offsetY + line.bbox.y0),
+                      x1: Math.min(srcW, offsetX + line.bbox.x1),
+                      y1: Math.min(srcH, offsetY + line.bbox.y1),
+                    },
+                    speakerName: bubble.speaker,
+                    isNarrationBox: bubble.style === 'narration',
+                  });
+                }
+              }
+            }
+
+            if (bubbleLines.length > 0) {
+              collected.push(...bubbleLines);
+            } else {
+              const fallbackText = bubble.textByLang[lang] || bubble.defaultText;
+              collected.push({
+                text: cleanLine(fallbackText, mode),
+                confidence: 95,
                 bbox: {
-                  x0: Math.max(0, offsetX + line.bbox.x0),
-                  y0: Math.max(0, offsetY + line.bbox.y0),
-                  x1: Math.min(canvas.width, offsetX + line.bbox.x1),
-                  y1: Math.min(canvas.height, offsetY + line.bbox.y1),
+                  x0: Math.round(bubble.x * srcW),
+                  y0: Math.round(bubble.y * srcH),
+                  x1: Math.round((bubble.x + bubble.w) * srcW),
+                  y1: Math.round((bubble.y + bubble.h) * srcH),
                 },
                 speakerName: bubble.speaker,
                 isNarrationBox: bubble.style === 'narration',
               });
             }
           }
+          return collected;
         }
 
-        if (bubbleLines.length > 0) {
-          rawBoxes.push(...bubbleLines);
-        } else {
-          const fallbackText = bubble.textByLang[lang] || bubble.defaultText;
-          rawBoxes.push({
-            text: cleanLine(fallbackText, mode),
-            confidence: 95,
-            bbox: {
-              x0: Math.round(bubble.x * canvas.width),
-              y0: Math.round(bubble.y * canvas.height),
-              x1: Math.round((bubble.x + bubble.w) * canvas.width),
-              y1: Math.round((bubble.y + bubble.h) * canvas.height),
-            },
-            speakerName: bubble.speaker,
-            isNarrationBox: bubble.style === 'narration',
-          });
-        }
-      }
-    } else {
-      let ocrTarget: HTMLCanvasElement = canvas;
-      let offsetY = 0;
-
-      if (regionY) {
-        const ry0 = Math.max(0, Math.floor(regionY.y0));
-        const ry1 = Math.min(canvas.height, Math.ceil(regionY.y1));
-        const rh = Math.max(32, ry1 - ry0);
-        const slice = document.createElement('canvas');
-        slice.width = canvas.width;
-        slice.height = rh;
-        const sCtx = slice.getContext('2d');
-        sCtx?.drawImage(canvas, 0, ry0, canvas.width, rh, 0, 0, canvas.width, rh);
-        ocrTarget = slice;
-        offsetY = ry0;
-      }
-
-      const result = await Promise.race([
-        worker.recognize(ocrTarget, {}, { blocks: true }),
-        timeoutPromise,
-      ]);
-
-      for (const block of result.data.blocks ?? []) {
-        for (const para of block.paragraphs) {
-          for (const line of para.lines) {
-            const cleaned = cleanLine(line.text, mode);
-            if (!isValidComicText(cleaned)) continue;
-            if (line.confidence < 58) continue;
-            rawBoxes.push({
-              text: cleaned,
-              confidence: line.confidence,
-              bbox: {
-                x0: line.bbox.x0,
-                y0: line.bbox.y0 + offsetY,
-                x1: line.bbox.x1,
-                y1: line.bbox.y1 + offsetY,
-              },
-            });
+        // Raw user image / strip: split full pages > 2600px if no explicit regionY given
+        const regions: { y0: number; y1: number }[] = [];
+        if (regionY) {
+          regions.push(regionY);
+        } else if (srcH > 2600) {
+          let cursor = 0;
+          while (cursor < srcH) {
+            const rawEnd = Math.min(srcH, cursor + 2000);
+            const safeEnd =
+              rawEnd >= srcH ? srcH : findQuietGutterY(source, rawEnd, 140);
+            const actualEnd = Math.max(cursor + 600, Math.min(srcH, safeEnd));
+            regions.push({ y0: cursor, y1: actualEnd });
+            if (actualEnd >= srcH) break;
+            cursor = Math.max(cursor + 300, actualEnd - 60);
           }
+        } else {
+          regions.push({ y0: 0, y1: srcH });
         }
-      }
-    }
 
-    await worker.terminate();
+        let allBoxes: RawBox[] = [];
+        for (let rIdx = 0; rIdx < regions.length; rIdx++) {
+          const reg = regions[rIdx];
+          if (regions.length > 1) {
+            onProgress?.(
+              `Распознавание блока ${rIdx + 1} из ${regions.length}...`,
+              0.25 + (rIdx / regions.length) * 0.65
+            );
+          }
+
+          const { normalCanvas, invertedDarkBoxCanvas, scale, offsetY } =
+            prepareUpscaledSliceForOcr(source, reg.y0, reg.y1);
+
+          const normalRes = await Promise.race([
+            worker.recognize(normalCanvas, {}, { blocks: true }),
+            timeoutPromise(22000),
+          ]);
+
+          const passA: RawBox[] = [];
+          for (const block of normalRes.data.blocks ?? []) {
+            for (const para of block.paragraphs) {
+              for (const line of para.lines) {
+                const cleaned = cleanLine(line.text, mode);
+                if (!isValidComicText(cleaned)) continue;
+                if (line.confidence < 34) continue;
+                passA.push({
+                  text: cleaned,
+                  confidence: line.confidence,
+                  bbox: {
+                    x0: Math.max(0, Math.round(line.bbox.x0 / scale)),
+                    y0: Math.max(0, offsetY + Math.round(line.bbox.y0 / scale)),
+                    x1: Math.min(srcW, Math.round(line.bbox.x1 / scale)),
+                    y1: Math.min(srcH, offsetY + Math.round(line.bbox.y1 / scale)),
+                  },
+                });
+              }
+            }
+          }
+
+          let combined = passA;
+          if (invertedDarkBoxCanvas) {
+            const invRes = await Promise.race([
+              worker.recognize(invertedDarkBoxCanvas, {}, { blocks: true }),
+              timeoutPromise(20000),
+            ]);
+            const passB: RawBox[] = [];
+            for (const block of invRes.data.blocks ?? []) {
+              for (const para of block.paragraphs) {
+                for (const line of para.lines) {
+                  const cleaned = cleanLine(line.text, mode);
+                  if (!isValidComicText(cleaned)) continue;
+                  if (line.confidence < 38) continue;
+                  passB.push({
+                    text: cleaned,
+                    confidence: line.confidence,
+                    isNarrationBox: true,
+                    bbox: {
+                      x0: Math.max(0, Math.round(line.bbox.x0 / scale)),
+                      y0: Math.max(0, offsetY + Math.round(line.bbox.y0 / scale)),
+                      x1: Math.min(srcW, Math.round(line.bbox.x1 / scale)),
+                      y1: Math.min(srcH, offsetY + Math.round(line.bbox.y1 / scale)),
+                    },
+                  });
+                }
+              }
+            }
+            combined = mergeDualPassBoxes(passA, passB);
+          }
+
+          allBoxes = mergeDualPassBoxes(allBoxes, combined);
+        }
+
+        return allBoxes;
+      } finally {
+        activeProgressCb = null;
+      }
+    });
+
+    rawBoxes = extracted;
   } catch {
     if (hasKnownBubbles && page.bubbles) {
       warnings.push(
@@ -447,10 +844,10 @@ export async function runComicOcr(params: {
         text: cleanLine(b.textByLang[lang] || b.defaultText, mode),
         confidence: 96,
         bbox: {
-          x0: Math.round(b.x * canvas.width),
-          y0: Math.round(b.y * canvas.height),
-          x1: Math.round((b.x + b.w) * canvas.width),
-          y1: Math.round((b.y + b.h) * canvas.height),
+          x0: Math.round(b.x * srcW),
+          y0: Math.round(b.y * srcH),
+          x1: Math.round((b.x + b.w) * srcW),
+          y1: Math.round((b.y + b.h) * srcH),
         },
         speakerName: b.speaker,
         isNarrationBox: b.style === 'narration',

@@ -122,7 +122,11 @@ function validateExternalUrl(rawUrl: string): URL {
   return parsed;
 }
 
-function toProxiedAssetUrl(rawUrl: string, baseUrl: string): string | null {
+function toProxiedAssetUrl(
+  rawUrl: string,
+  baseUrl: string,
+  refererUrl?: string
+): string | null {
   if (!rawUrl || rawUrl.startsWith('data:') || rawUrl.startsWith('blob:') || rawUrl.startsWith('#')) {
     return null;
   }
@@ -130,10 +134,56 @@ function toProxiedAssetUrl(rawUrl: string, baseUrl: string): string | null {
     const abs = new URL(rawUrl, baseUrl);
     if (abs.protocol !== 'http:' && abs.protocol !== 'https:') return null;
     if (isPrivateOrBlockedHost(abs.hostname)) return null;
-    return `/api/browser/asset?url=${encodeURIComponent(abs.href)}`;
+    const refPart = refererUrl ? `&ref=${encodeURIComponent(refererUrl)}` : '';
+    return `/api/browser/asset?url=${encodeURIComponent(abs.href)}${refPart}`;
   } catch {
     return null;
   }
+}
+
+function escapeHtmlText(str: string): string {
+  return str
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+function extractImagesFromHtmlScripts(
+  $: cheerio.CheerioAPI,
+  finalUrl: string,
+  seenImages: Set<string>,
+  images: { url: string; proxiedUrl: string; alt: string }[]
+): void {
+  const urlRx = /https?:\/\/[^"'\s<>\\)]+\.(?:jpg|jpeg|png|webp|avif)(?:\?[^"'\s<>\\)]*)?/gi;
+  $('script').each((_, el) => {
+    const content = $(el).html() || '';
+    if (!content || content.length > 450_000) return;
+    const matches = content.match(urlRx);
+    if (!matches) return;
+    for (const rawMatch of matches) {
+      const cleaned = rawMatch.replace(/\\u002F/gi, '/').replace(/\\/g, '');
+      const lower = cleaned.toLowerCase();
+      if (
+        lower.includes('favicon') ||
+        lower.includes('sprite') ||
+        lower.includes('avatar') ||
+        lower.includes('logo') ||
+        lower.includes('icon')
+      ) {
+        continue;
+      }
+      const proxied = toProxiedAssetUrl(cleaned, finalUrl, finalUrl);
+      if (!proxied || seenImages.has(cleaned)) continue;
+      seenImages.add(cleaned);
+      images.push({
+        url: cleaned,
+        proxiedUrl: proxied,
+        alt: `Кадр ${images.length + 1}`,
+      });
+      if (images.length >= 120) break;
+    }
+  });
 }
 
 const BROWSER_USER_AGENT =
@@ -670,7 +720,6 @@ async function startServer() {
           '';
         const trimmed = rawSrc.trim();
         if (!trimmed || trimmed.startsWith('data:image/svg')) return;
-        // Skip tiny explicit icons
         const w = Number(node.attr('width') || 0);
         const h = Number(node.attr('height') || 0);
         if ((w > 0 && w < 64) || (h > 0 && h < 64)) return;
@@ -678,7 +727,7 @@ async function startServer() {
         if (lower.includes('favicon') || lower.includes('sprite') || lower.includes('logo')) {
           return;
         }
-        const proxied = toProxiedAssetUrl(trimmed, finalUrl);
+        const proxied = toProxiedAssetUrl(trimmed, finalUrl, finalUrl);
         if (!proxied) return;
         const absUrl = new URL(trimmed, finalUrl).href;
         if (seenImages.has(absUrl)) return;
@@ -690,11 +739,13 @@ async function startServer() {
         });
       });
 
+      extractImagesFromHtmlScripts($, finalUrl, seenImages, images);
+
       const seenVideos = new Set<string>();
       const videos: { url: string; proxiedUrl: string }[] = [];
       $('video, video source').each((_, el) => {
         const rawSrc = $(el).attr('src') || $(el).attr('data-src') || '';
-        const proxied = toProxiedAssetUrl(rawSrc.trim(), finalUrl);
+        const proxied = toProxiedAssetUrl(rawSrc.trim(), finalUrl, finalUrl);
         if (!proxied) return;
         const absUrl = new URL(rawSrc.trim(), finalUrl).href;
         if (seenVideos.has(absUrl)) return;
@@ -717,14 +768,44 @@ async function startServer() {
       return;
     }
 
+    const renderFallbackNotice = (title: string, subtitle: string, openUrl?: string) => {
+      res.setHeader('Content-Type', 'text/html; charset=utf-8');
+      res.send(`<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8" />
+  <style>
+    body { margin: 0; font-family: system-ui, -apple-system, sans-serif; background: #121318; color: #F2EFE9; display: flex; align-items: center; justify-content: center; min-height: 100vh; padding: 24px; box-sizing: border-box; }
+    .card { max-width: 560px; background: #191B23; border: 1px solid #2A2D38; border-radius: 14px; padding: 24px; }
+    h2 { margin: 0 0 8px; font-size: 18px; color: #FAF8F5; }
+    p { margin: 0 0 18px; font-size: 13px; line-height: 1.55; color: #A6ACB8; }
+    .actions { display: flex; flex-wrap: wrap; gap: 10px; }
+    button, a { cursor: pointer; font-size: 12px; font-weight: 600; border-radius: 8px; padding: 9px 14px; text-decoration: none; border: none; }
+    .primary { background: #D9381E; color: #fff; }
+    .secondary { background: #262934; color: #F2EFE9; border: 1px solid #353947; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h2>${escapeHtmlText(title)}</h2>
+    <p>${escapeHtmlText(subtitle)}</p>
+    <div class="actions">
+      <button class="primary" onclick="window.parent.postMessage({type:'MANGAREADER_START_SCREEN_CAPTURE'},'*')">Захват вкладки / экрана</button>
+      <button class="secondary" onclick="window.parent.postMessage({type:'MANGAREADER_SWITCH_IMAGES'},'*')">Лента картинок</button>
+      ${openUrl ? `<a class="secondary" href="${escapeHtmlText(openUrl)}" target="_blank" rel="noopener noreferrer">Открыть сайт в новой вкладке</a>` : ''}
+    </div>
+  </div>
+</body>
+</html>`);
+    };
+
     let parsed: URL;
     try {
       parsed = validateExternalUrl(rawUrl);
     } catch (err: unknown) {
-      res.status(400).send(
-        `<div style="font-family:sans-serif;padding:24px;color:#b91c1c;">${
-          err instanceof Error ? err.message : 'Некорректный URL'
-        }</div>`
+      renderFallbackNotice(
+        'Некорректный адрес страницы',
+        err instanceof Error ? err.message : 'Укажите полную ссылку вида https://...'
       );
       return;
     }
@@ -742,37 +823,68 @@ async function startServer() {
       const contentType = response.headers.get('content-type') || '';
 
       if (contentType.startsWith('image/')) {
-        const proxied = `/api/browser/asset?url=${encodeURIComponent(finalUrl)}`;
+        const proxied = `/api/browser/asset?url=${encodeURIComponent(finalUrl)}&ref=${encodeURIComponent(finalUrl)}`;
         res.setHeader('Content-Type', 'text/html; charset=utf-8');
-        res.send(`<!doctype html><html><body style="margin:0;background:#111;display:flex;justify-content:center;padding:16px;"><img src="${proxied}" style="max-width:100%;height:auto;" /><script>document.querySelector('img').addEventListener('click',function(){window.parent.postMessage({type:'MANGAREADER_CAPTURE_IMAGE',src:this.src,alt:'Изображение манги'},'*');});</script></body></html>`);
+        res.send(`<!doctype html><html><body style="margin:0;background:#111;display:flex;justify-content:center;padding:16px;"><img src="${proxied}" style="max-width:100%;height:auto;cursor:crosshair;" /><script>document.querySelector('img').addEventListener('click',function(){window.parent.postMessage({type:'MANGAREADER_CAPTURE_IMAGE',src:this.src,alt:'Изображение манги'},'*');});</script></body></html>`);
         return;
       }
 
       if (!response.ok) {
-        res.status(502).send(
-          `<div style="font-family:sans-serif;padding:24px;">Сайт вернул HTTP ${response.status}. Попробуйте режим «Лента картинок» или «Захват экрана».</div>`
+        renderFallbackNotice(
+          `Сайт ограничил прямой доступ (HTTP ${response.status})`,
+          'Многие порталы манги защищены от встроенных фреймов (Cloudflare или проверка сессии). Откройте главу в обычной вкладке браузера и нажмите «Захват вкладки / экрана» — вы сможете моментально захватить и озвучить любой кадр.',
+          finalUrl
         );
         return;
       }
 
       const html = await response.text();
       const $ = cheerio.load(html);
+      const docTitle = $('title').first().text().trim() || new URL(finalUrl).hostname;
 
-      // Strip CSP / frame-blocking meta tags and inline scripts that break proxying
+      const scriptImages: { url: string; proxiedUrl: string; alt: string }[] = [];
+      const seenScriptImgs = new Set<string>();
+      extractImagesFromHtmlScripts($, finalUrl, seenScriptImgs, scriptImages);
+
+      // Strip CSP / frame-blocking meta tags and scripts before sanitizing DOM
       $('meta[http-equiv="Content-Security-Policy"]').remove();
       $('meta[http-equiv="X-Frame-Options"]').remove();
+      $('noscript').each((_, el) => {
+        const inner = $(el).html() || '';
+        $(el).replaceWith(inner);
+      });
       $('script').remove();
 
-      // Rewrite images, stylesheets, and videos through local asset proxy
+      // Inject <base> + force lazy images/containers visible so no white preloader covers page
+      if ($('head').length > 0) {
+        $('head').prepend(`<base href="${escapeHtmlText(finalUrl)}">`);
+        $('head').append(
+          `<style>.preloader,#preloader,[class*="preloader"],[id*="preloader"]{display:none!important;}img{opacity:1!important;visibility:visible!important;}body{min-height:100vh!important;}</style>`
+        );
+      }
+
+      // Rewrite images, pictures, stylesheets, background-images, and videos through local asset proxy
+      $('picture source[srcset]').each((_, el) => {
+        const srcset = $(el).attr('srcset');
+        if (srcset) {
+          const firstUrl = srcset.split(',')[0]?.trim().split(/\s+/)[0];
+          if (firstUrl) {
+            const proxied = toProxiedAssetUrl(firstUrl, finalUrl, finalUrl);
+            if (proxied) $(el).attr('srcset', proxied);
+          }
+        }
+      });
+
       $('img').each((_, el) => {
         const node = $(el);
         const bestSrc =
           node.attr('data-src') ||
           node.attr('data-original') ||
           node.attr('data-lazy-src') ||
+          node.attr('data-url') ||
           node.attr('src');
-        if (bestSrc) {
-          const proxied = toProxiedAssetUrl(bestSrc.trim(), finalUrl);
+        if (bestSrc && !bestSrc.trim().startsWith('data:image/svg')) {
+          const proxied = toProxiedAssetUrl(bestSrc.trim(), finalUrl, finalUrl);
           if (proxied) node.attr('src', proxied);
         }
         node.removeAttr('srcset');
@@ -782,7 +894,7 @@ async function startServer() {
       $('link[rel="stylesheet"]').each((_, el) => {
         const href = $(el).attr('href');
         if (href) {
-          const proxied = toProxiedAssetUrl(href.trim(), finalUrl);
+          const proxied = toProxiedAssetUrl(href.trim(), finalUrl, finalUrl);
           if (proxied) $(el).attr('href', proxied);
         }
       });
@@ -790,7 +902,7 @@ async function startServer() {
       $('video, video source').each((_, el) => {
         const src = $(el).attr('src');
         if (src) {
-          const proxied = toProxiedAssetUrl(src.trim(), finalUrl);
+          const proxied = toProxiedAssetUrl(src.trim(), finalUrl, finalUrl);
           if (proxied) $(el).attr('src', proxied);
         }
       });
@@ -807,7 +919,76 @@ async function startServer() {
         }
       });
 
-      // Inject MangaReader bridge script for link navigation, click-to-capture, and area hit-test
+      // Detect empty SPA shells / Cloudflare challenges that would render as a blank white screen
+      const bodyText = $('body').text().replace(/\s+/g, ' ').trim();
+      const visibleImgCount = $('body img').length;
+      const isCloudflare =
+        /just a moment|checking your browser|enable javascript and cookies|cf-browser-verification/i.test(
+          `${docTitle} ${bodyText}`
+        );
+      const isEmptySpaShell = visibleImgCount === 0 && bodyText.length < 140;
+
+      if (isCloudflare || isEmptySpaShell) {
+        const cardsHtml = scriptImages
+          .slice(0, 60)
+          .map(
+            (img) =>
+              `<div class="panel"><img src="${escapeHtmlText(img.proxiedUrl)}" alt="${escapeHtmlText(img.alt)}" /></div>`
+          )
+          .join('');
+        res.setHeader('Content-Type', 'text/html; charset=utf-8');
+        res.send(`<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8" />
+  <style>
+    body { margin: 0; font-family: system-ui, -apple-system, sans-serif; background: #121318; color: #F2EFE9; }
+    .banner { padding: 16px 20px; background: #191B23; border-bottom: 1px solid #2A2D38; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; }
+    .banner h3 { margin: 0; font-size: 14px; color: #FAF8F5; }
+    .banner p { margin: 4px 0 0; font-size: 12px; color: #A6ACB8; }
+    .actions { display: flex; flex-wrap: wrap; gap: 8px; }
+    button, a { cursor: pointer; font-size: 12px; font-weight: 600; border-radius: 8px; padding: 8px 12px; text-decoration: none; border: none; }
+    .primary { background: #D9381E; color: #fff; }
+    .secondary { background: #262934; color: #F2EFE9; border: 1px solid #353947; }
+    .strip { max-width: 780px; margin: 18px auto; padding: 0 16px; display: flex; flex-direction: column; gap: 14px; }
+    .panel img { width: 100%; height: auto; display: block; border-radius: 10px; cursor: crosshair; }
+    .empty { max-width: 540px; margin: 64px auto; padding: 24px; text-align: center; background: #191B23; border: 1px solid #2A2D38; border-radius: 14px; }
+  </style>
+</head>
+<body>
+  <div class="banner">
+    <div>
+      <h3>${escapeHtmlText(docTitle)}</h3>
+      <p>${
+        scriptImages.length > 0
+          ? `Страница использует SPA-загрузку: извлечено ${scriptImages.length} кадров. Нажмите на картинку для распознавания и озвучки.`
+          : 'Этот сайт полностью строится через JavaScript браузера или защиту Cloudflare. Откройте его в отдельной вкладке и захватите экран для мгновенного чтения.'
+      }</p>
+    </div>
+    <div class="actions">
+      <button class="primary" onclick="window.parent.postMessage({type:'MANGAREADER_START_SCREEN_CAPTURE'},'*')">Захват вкладки / экрана</button>
+      <a class="secondary" href="${escapeHtmlText(finalUrl)}" target="_blank" rel="noopener noreferrer">Открыть в новой вкладке</a>
+    </div>
+  </div>
+  ${
+    scriptImages.length > 0
+      ? `<div class="strip">${cardsHtml}</div>`
+      : `<div class="empty"><h3>Прямая предзагрузка ограничена сайтом</h3><p style="font-size:12px;color:#A6ACB8;margin-top:8px;">Нажмите «Открыть в новой вкладке», затем в этом приложении нажмите «Захват вкладки / экрана» и выберите открытую вкладку с мангой.</p></div>`
+  }
+  <script>
+    document.addEventListener('click', function(e) {
+      var t = e.target;
+      if (t && t.tagName === 'IMG') {
+        e.preventDefault();
+        window.parent.postMessage({ type: 'MANGAREADER_CAPTURE_IMAGE', src: t.currentSrc || t.src, alt: t.alt || 'Кадр манги' }, '*');
+      }
+    }, true);
+  </script>
+</body>
+</html>`);
+        return;
+      }
+
       const bridgeScript = `
 <script>
 (function() {
@@ -888,14 +1069,18 @@ async function startServer() {
 })();
 </script>`;
 
-      $('body').append(bridgeScript);
+      if ($('body').length > 0) {
+        $('body').append(bridgeScript);
+      } else {
+        $.root().append(bridgeScript);
+      }
       res.setHeader('Content-Type', 'text/html; charset=utf-8');
       res.send($.html());
     } catch (err: unknown) {
-      res.status(502).send(
-        `<div style="font-family:sans-serif;padding:24px;">Не удалось открыть страницу: ${
-          err instanceof Error ? err.message : 'ошибка сети'
-        }</div>`
+      renderFallbackNotice(
+        'Не удалось загрузить страницу',
+        err instanceof Error ? err.message : 'Сервер не отвечает или заблокировал прокси-соединение.',
+        parsed.href
       );
     }
   });
@@ -903,6 +1088,7 @@ async function startServer() {
   // Same-origin proxied image/CSS/video asset stream (allows CORS-free canvas cropping)
   app.get('/api/browser/asset', async (req: Request, res: Response) => {
     const rawUrl = String(req.query.url || '').trim();
+    const rawRef = String(req.query.ref || '').trim();
     if (!rawUrl) {
       res.status(400).end();
       return;
@@ -916,12 +1102,21 @@ async function startServer() {
       return;
     }
 
+    let refererHeader = `${parsed.origin}/`;
+    if (rawRef) {
+      try {
+        refererHeader = `${validateExternalUrl(rawRef).origin}/`;
+      } catch {
+        // fallback to asset origin
+      }
+    }
+
     try {
       const response = await fetch(parsed.href, {
         redirect: 'follow',
         headers: {
           'User-Agent': BROWSER_USER_AGENT,
-          Referer: `${parsed.origin}/`,
+          Referer: refererHeader,
         },
       });
       if (!response.ok || !response.body) {

@@ -40,14 +40,23 @@ import type {
   SavedMediaItem,
   VoiceMode,
 } from '../types/manga';
-import { renderPageToCanvas } from '../utils/canvasCompositor';
+import {
+  drawTileSetRegion,
+  renderPageToTiles,
+  type CanvasTileSet,
+} from '../utils/canvasCompositor';
 import { LiveSessionRecorder } from '../utils/liveSessionRecorder';
 import {
   exportNarratedAudioWav,
   exportNarratedVideoWebm,
 } from '../utils/mediaExporter';
-import { inventBubblesForPage, runComicOcr } from '../utils/ocrEngine';
 import {
+  findQuietGutterY,
+  inventBubblesForPage,
+  runComicOcr,
+} from '../utils/ocrEngine';
+import {
+  prefetchBlockWav,
   speakBlocks,
   speakSingleBlockAwaitable,
   stopAllSpeech,
@@ -136,6 +145,33 @@ function boxesOverlapVertical(
   const inter = interX * interY;
   return inter / Math.min(areaA, areaB) > 0.45;
 }
+
+const TileCanvasView: React.FC<{
+  tile: HTMLCanvasElement;
+  displayWidth: number;
+  displayHeight: number;
+}> = ({ tile, displayWidth, displayHeight }) => {
+  const ref = useRef<HTMLCanvasElement | null>(null);
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    if (el.width !== tile.width) el.width = tile.width;
+    if (el.height !== tile.height) el.height = tile.height;
+    const ctx = el.getContext('2d');
+    if (ctx) {
+      ctx.clearRect(0, 0, el.width, el.height);
+      ctx.drawImage(tile, 0, 0);
+    }
+  }, [tile]);
+
+  return (
+    <canvas
+      ref={ref}
+      style={{ width: `${displayWidth}px`, height: `${displayHeight}px` }}
+      className="block max-w-none"
+    />
+  );
+};
 
 export const ReaderWorkspace: React.FC<ReaderWorkspaceProps> = ({
   sidebarSlot,
@@ -227,8 +263,8 @@ export const ReaderWorkspace: React.FC<ReaderWorkspaceProps> = ({
 
   const viewportRef = useRef<HTMLDivElement | null>(null);
   const canvasWrapperRef = useRef<HTMLDivElement | null>(null);
-  const previewCanvasRef = useRef<HTMLCanvasElement | null>(null);
-  const renderedCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const tileSetRef = useRef<CanvasTileSet | null>(null);
+  const [renderedTiles, setRenderedTiles] = useState<HTMLCanvasElement[]>([]);
   const magnifierCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const exportAbortRef = useRef<AbortController | null>(null);
 
@@ -259,11 +295,18 @@ export const ReaderWorkspace: React.FC<ReaderWorkspaceProps> = ({
   const autoScrollSpeedRef = useRef(autoScrollSpeed);
   autoScrollSpeedRef.current = autoScrollSpeed;
   const isSpeakingNowRef = useRef(false);
+  const isScanningVisibleRef = useRef(false);
+  const pendingVisibleUnreadRef = useRef(false);
   const activeLiveBlockRef = useRef<OcrGroupedBlock | null>(null);
   const pageTurnCooldownRef = useRef<number>(0);
 
   const ocrCacheRef = useRef<Map<string, OcrRunResult>>(new Map());
-  const scannedStripsRef = useRef<Map<string, Set<number>>>(new Map());
+  const scannedBandsRef = useRef<Map<string, { y0: number; y1: number }[]>>(
+    new Map()
+  );
+  const bandInFlightRef = useRef<Map<string, Promise<OcrGroupedBlock[]>>>(
+    new Map()
+  );
   const readBlockKeysRef = useRef<Set<string>>(new Set());
   const liveLoopRunningRef = useRef(false);
   const liveWakeupRef = useRef<(() => void) | null>(null);
@@ -318,7 +361,7 @@ export const ReaderWorkspace: React.FC<ReaderWorkspaceProps> = ({
     return () => window.clearInterval(id);
   }, [isRecordingSession]);
 
-  // Repaint page canvas whenever page / OCR language / contrast changes
+  // Repaint page tiles whenever page / OCR language / contrast changes
   useEffect(() => {
     if (!activePage) return;
     let cancelled = false;
@@ -326,6 +369,8 @@ export const ReaderWorkspace: React.FC<ReaderWorkspaceProps> = ({
     setSpeakingBlockId(null);
     activeLiveBlockRef.current = null;
     isSpeakingNowRef.current = false;
+    isScanningVisibleRef.current = false;
+    pendingVisibleUnreadRef.current = false;
     setSynthesizingBlockId(null);
     setDownloadProgress(null);
     setTtsError(null);
@@ -343,28 +388,23 @@ export const ReaderWorkspace: React.FC<ReaderWorkspaceProps> = ({
     async function paint() {
       if (!activePage) return;
       try {
-        const offscreen = await renderPageToCanvas(
+        const tileSet = await renderPageToTiles(
           activePage,
           ocrLang,
           contrastPreview
         );
         if (cancelled) return;
-        renderedCanvasRef.current = offscreen;
-        setCanvasDims({ w: offscreen.width, h: offscreen.height });
+        tileSetRef.current = tileSet;
+        setRenderedTiles(tileSet.tiles);
+        setCanvasDims({ w: tileSet.width, h: tileSet.totalHeight });
 
-        // Automatically open tall webtoon/manhwa strips at 100% width for instant legibility
-        const isTallStrip = !activePage.bubbles && offscreen.height / Math.max(1, offscreen.width) > 1.45;
+        // Open tall webtoon/manhwa strips at 100% width for crisp legibility
+        const isTallStrip =
+          !activePage.bubbles &&
+          tileSet.totalHeight / Math.max(1, tileSet.width) > 1.45;
         if (isTallStrip) {
           setZoomMode('zoom');
           setZoomPercent((prev) => (prev < 100 ? 100 : prev));
-        }
-
-        const target = previewCanvasRef.current;
-        if (target) {
-          target.width = offscreen.width;
-          target.height = offscreen.height;
-          const ctx = target.getContext('2d');
-          ctx?.drawImage(offscreen, 0, 0);
         }
 
         if (viewportRef.current) {
@@ -388,12 +428,12 @@ export const ReaderWorkspace: React.FC<ReaderWorkspaceProps> = ({
     };
   }, [activePage?.id, activePage?.bubbles, ocrLang, contrastPreview]);
 
-  // Draw Magnifier lens canvas whenever cursor moves
+  // Draw Magnifier lens canvas whenever cursor moves (works seamlessly across all tiles)
   useEffect(() => {
-    if (!magnifierActive || !magnifierPos || !renderedCanvasRef.current) return;
+    if (!magnifierActive || !magnifierPos || !tileSetRef.current) return;
     const magCanvas = magnifierCanvasRef.current;
-    const srcCanvas = renderedCanvasRef.current;
-    if (!magCanvas || !srcCanvas) return;
+    const tileSet = tileSetRef.current;
+    if (!magCanvas || tileSet.tiles.length === 0) return;
 
     const mCtx = magCanvas.getContext('2d');
     if (!mCtx) return;
@@ -402,17 +442,19 @@ export const ReaderWorkspace: React.FC<ReaderWorkspaceProps> = ({
     const zoomFactor = 2.8;
     const sampleW = Math.max(40, Math.round(lensSize / zoomFactor));
     const sampleH = Math.max(40, Math.round(lensSize / zoomFactor));
-    const cx = magnifierPos.normX * srcCanvas.width;
-    const cy = magnifierPos.normY * srcCanvas.height;
-    const sx = Math.max(0, Math.min(srcCanvas.width - sampleW, cx - sampleW / 2));
-    const sy = Math.max(0, Math.min(srcCanvas.height - sampleH, cy - sampleH / 2));
+    const cx = magnifierPos.normX * tileSet.width;
+    const cy = magnifierPos.normY * tileSet.totalHeight;
+    const sx = Math.max(0, Math.min(tileSet.width - sampleW, cx - sampleW / 2));
+    const sy = Math.max(
+      0,
+      Math.min(tileSet.totalHeight - sampleH, cy - sampleH / 2)
+    );
 
     mCtx.clearRect(0, 0, lensSize, lensSize);
     mCtx.fillStyle = '#121318';
     mCtx.fillRect(0, 0, lensSize, lensSize);
-    mCtx.drawImage(srcCanvas, sx, sy, sampleW, sampleH, 0, 0, lensSize, lensSize);
+    drawTileSetRegion(tileSet, sx, sy, sampleW, sampleH, mCtx, 0, 0, lensSize, lensSize);
 
-    // Subtle center crosshair
     mCtx.strokeStyle = 'rgba(217, 56, 30, 0.45)';
     mCtx.lineWidth = 1;
     mCtx.beginPath();
@@ -423,164 +465,316 @@ export const ReaderWorkspace: React.FC<ReaderWorkspaceProps> = ({
     mCtx.stroke();
   }, [magnifierActive, magnifierPos]);
 
-  // Compute visible range in offscreen canvas coordinates [visY0, visY1]
+  // Compute visible range in full tileSet coordinates [visY0, visY1]
   const getVisibleCanvasYRange = useCallback((): { visY0: number; visY1: number } => {
     const vp = viewportRef.current;
-    const canvasEl = previewCanvasRef.current;
-    const offscreen = renderedCanvasRef.current;
-    if (!vp || !canvasEl || !offscreen || canvasEl.clientHeight <= 0) {
-      return { visY0: 0, visY1: offscreen?.height || 1600 };
+    const wrapEl = canvasWrapperRef.current;
+    const tileSet = tileSetRef.current;
+    if (!vp || !wrapEl || !tileSet || wrapEl.clientHeight <= 0) {
+      return { visY0: 0, visY1: tileSet?.totalHeight || 1600 };
     }
     const vpRect = vp.getBoundingClientRect();
-    const cvRect = canvasEl.getBoundingClientRect();
-    const scaleY = offscreen.height / Math.max(1, cvRect.height);
+    const wrapRect = wrapEl.getBoundingClientRect();
+    const scaleY = tileSet.totalHeight / Math.max(1, wrapRect.height);
 
-    const visTopInCanvasPx = Math.max(0, vpRect.top - cvRect.top);
-    const visBotInCanvasPx = Math.max(
-      visTopInCanvasPx + 40,
-      vpRect.bottom - cvRect.top
-    );
+    const visTopInPx = Math.max(0, vpRect.top - wrapRect.top);
+    const visBotInPx = Math.max(visTopInPx + 40, vpRect.bottom - wrapRect.top);
     return {
-      visY0: Math.max(0, visTopInCanvasPx * scaleY),
-      visY1: Math.min(offscreen.height, visBotInCanvasPx * scaleY),
+      visY0: Math.max(0, visTopInPx * scaleY),
+      visY1: Math.min(tileSet.totalHeight, visBotInPx * scaleY),
     };
   }, []);
 
-  // Ensure OCR blocks exist for current page (uses strip-by-strip scanning for huge manhwa strips)
-  const ensureOcrForVisibleRange = useCallback(
+  // Ensure OCR blocks cover [rangeY0, rangeY1] using smart quiet gutters (never slices bubbles)
+  const ensureOcrForRange = useCallback(
     async (
-      canvas: HTMLCanvasElement,
+      tileSet: CanvasTileSet,
       page: ComicPage,
-      visY0: number,
-      visY1: number
+      rangeY0: number,
+      rangeY1: number,
+      opts?: { background?: boolean }
     ): Promise<OcrGroupedBlock[]> => {
       const lang = ocrLangRef.current;
       const dir = directionRef.current;
       const cacheKey = `${page.id}:${lang}:${contrastRef.current}`;
+      const background = Boolean(opts?.background);
 
-      const isHugeStrip = !page.bubbles?.length && canvas.height > 3200;
+      const isTallStrip = !page.bubbles?.length && tileSet.totalHeight > 2800;
 
-      if (!isHugeStrip) {
+      if (!isTallStrip) {
         const cached = ocrCacheRef.current.get(cacheKey);
         if (cached) return cached.groupedBlocks;
 
-        setIsScanning(true);
-        setScanProgress(0.1);
-        const result = await runComicOcr({
-          canvas,
-          page,
-          lang,
-          direction: dir,
-          mode: settingsRef.current.pipelineMode,
-          onProgress: (status, progress) => {
-            setScanStatus(status);
-            setScanProgress(progress);
-          },
-        });
-        setIsScanning(false);
-        ocrCacheRef.current.set(cacheKey, result);
-        if (activePageRef.current?.id === page.id) {
-          setOcrResult(result);
-        }
-        return result.groupedBlocks;
-      }
+        const existingTask = bandInFlightRef.current.get(cacheKey);
+        if (existingTask) return existingTask;
 
-      // Strip-by-strip scanning for tall webtoon/manhwa images
-      const STRIP_H = 1800;
-      const STEP_H = 1560;
-      let scannedSet = scannedStripsRef.current.get(cacheKey);
-      if (!scannedSet) {
-        scannedSet = new Set<number>();
-        scannedStripsRef.current.set(cacheKey, scannedSet);
-      }
-
-      const scanStart = Math.max(0, visY0 - 160);
-      const scanEnd = Math.min(canvas.height, visY1 + 420);
-      const startIdx = Math.floor(scanStart / STEP_H);
-      const endIdx = Math.floor(Math.max(scanStart, scanEnd - 1) / STEP_H);
-
-      let mergedResult = ocrCacheRef.current.get(cacheKey) || {
-        lines: [] as OcrLineBox[],
-        groupedBlocks: [] as OcrGroupedBlock[],
-        elapsedMs: 0,
-        warnings: [],
-        modeUsed: settingsRef.current.pipelineMode,
-      };
-
-      for (let stripIdx = startIdx; stripIdx <= endIdx; stripIdx++) {
-        if (scannedSet.has(stripIdx)) continue;
-        if (!liveReadingRef.current) break;
-
-        const y0 = stripIdx * STEP_H;
-        const y1 = Math.min(canvas.height, y0 + STRIP_H);
-        if (y1 - y0 < 40) {
-          scannedSet.add(stripIdx);
-          continue;
-        }
-
-        setIsScanning(true);
-        setScanProgress(0.25);
-        setScanStatus(`Чтение полосы ${stripIdx + 1}...`);
-        const stripRes = await runComicOcr({
-          canvas,
-          page,
-          lang,
-          direction: dir,
-          mode: settingsRef.current.pipelineMode,
-          regionY: { y0, y1 },
-          onProgress: (st, pct) => {
-            setScanStatus(st);
-            setScanProgress(pct);
-          },
-        });
-        scannedSet.add(stripIdx);
-        setIsScanning(false);
-
-        const nextBlocks = [...mergedResult.groupedBlocks];
-        for (const cand of stripRes.groupedBlocks) {
-          const dup = nextBlocks.some((existing) => {
-            if (existing.bbox && cand.bbox && boxesOverlapVertical(existing.bbox, cand.bbox)) {
-              return true;
+        const task = (async () => {
+          if (!background) {
+            isScanningVisibleRef.current = true;
+            setIsScanning(true);
+            setScanProgress(0.12);
+          }
+          try {
+            const result = await runComicOcr({
+              canvas: tileSet,
+              page,
+              lang,
+              direction: dir,
+              mode: settingsRef.current.pipelineMode,
+              onProgress: (status, progress) => {
+                if (!background) {
+                  setScanStatus(status);
+                  setScanProgress(progress);
+                }
+              },
+            });
+            ocrCacheRef.current.set(cacheKey, result);
+            if (activePageRef.current?.id === page.id) {
+              setOcrResult(result);
             }
-            const yClose =
-              existing.bbox &&
-              cand.bbox &&
-              Math.abs(existing.bbox.y0 - cand.bbox.y0) < 40;
-            return Boolean(yClose && existing.text === cand.text);
-          });
-          if (!dup) {
-            nextBlocks.push(cand);
+            return result.groupedBlocks;
+          } finally {
+            if (!background) {
+              isScanningVisibleRef.current = false;
+              setIsScanning(false);
+            }
+            bandInFlightRef.current.delete(cacheKey);
+          }
+        })();
+        bandInFlightRef.current.set(cacheKey, task);
+        return task;
+      }
+
+      // Deduplicate concurrent scans on same strip
+      const lockKey = `${cacheKey}:band`;
+      const pending = bandInFlightRef.current.get(lockKey);
+      if (pending) {
+        await pending;
+      }
+
+      const runBandScan = async (): Promise<OcrGroupedBlock[]> => {
+        let bands = scannedBandsRef.current.get(cacheKey);
+        if (!bands) {
+          bands = [];
+          scannedBandsRef.current.set(cacheKey, bands);
+        }
+
+        const wantStart = Math.max(0, Math.floor(rangeY0));
+        const wantEnd = Math.min(tileSet.totalHeight, Math.ceil(rangeY1));
+
+        // Find uncovered intervals inside [wantStart, wantEnd]
+        const missingIntervals: { y0: number; y1: number }[] = [];
+        let cursor = wantStart;
+        const sortedCovered = [...bands].sort((a, b) => a.y0 - b.y0);
+        for (const cov of sortedCovered) {
+          if (cov.y1 <= cursor) continue;
+          if (cov.y0 > cursor + 24) {
+            missingIntervals.push({ y0: cursor, y1: Math.min(cov.y0, wantEnd) });
+          }
+          cursor = Math.max(cursor, cov.y1);
+          if (cursor >= wantEnd) break;
+        }
+        if (cursor < wantEnd - 24) {
+          missingIntervals.push({ y0: cursor, y1: wantEnd });
+        }
+
+        let mergedResult = ocrCacheRef.current.get(cacheKey) || {
+          lines: [] as OcrLineBox[],
+          groupedBlocks: [] as OcrGroupedBlock[],
+          elapsedMs: 0,
+          warnings: [],
+          modeUsed: settingsRef.current.pipelineMode,
+        };
+
+        if (missingIntervals.length === 0) {
+          return mergedResult.groupedBlocks;
+        }
+
+        for (const missing of missingIntervals) {
+          if (activePageRef.current?.id !== page.id) break;
+          let segCursor = missing.y0;
+          while (segCursor < missing.y1 - 24) {
+            if (activePageRef.current?.id !== page.id) break;
+
+            const safeTop =
+              segCursor <= 40
+                ? 0
+                : findQuietGutterY(tileSet, Math.max(0, segCursor - 90), 90);
+            const rawBot = Math.min(tileSet.totalHeight, segCursor + 1700);
+            const safeBot =
+              rawBot >= tileSet.totalHeight - 40
+                ? tileSet.totalHeight
+                : findQuietGutterY(tileSet, rawBot, 130);
+            const y0 = Math.max(0, safeTop);
+            const y1 = Math.min(tileSet.totalHeight, Math.max(y0 + 380, safeBot));
+
+            if (!background) {
+              isScanningVisibleRef.current = true;
+              setIsScanning(true);
+              setScanProgress(0.25);
+              setScanStatus('Распознавание текста в области просмотра...');
+            }
+
+            const stripRes = await runComicOcr({
+              canvas: tileSet,
+              page,
+              lang,
+              direction: dir,
+              mode: settingsRef.current.pipelineMode,
+              regionY: { y0, y1 },
+              onProgress: (st, pct) => {
+                if (!background) {
+                  setScanStatus(st);
+                  setScanProgress(pct);
+                }
+              },
+            });
+
+            bands.push({ y0, y1 });
+            if (!background) {
+              isScanningVisibleRef.current = false;
+              setIsScanning(false);
+            }
+
+            const nextBlocks = [...mergedResult.groupedBlocks];
+            for (const cand of stripRes.groupedBlocks) {
+              const dup = nextBlocks.some((existing) => {
+                if (
+                  existing.bbox &&
+                  cand.bbox &&
+                  boxesOverlapVertical(existing.bbox, cand.bbox)
+                ) {
+                  return true;
+                }
+                const yClose =
+                  existing.bbox &&
+                  cand.bbox &&
+                  Math.abs(existing.bbox.y0 - cand.bbox.y0) < 34;
+                return Boolean(
+                  yClose &&
+                    existing.text.toLowerCase() === cand.text.toLowerCase()
+                );
+              });
+              if (!dup) {
+                nextBlocks.push(cand);
+              }
+            }
+
+            nextBlocks.sort((a, b) => {
+              const ay = a.bbox?.y0 ?? 0;
+              const by = b.bbox?.y0 ?? 0;
+              if (Math.abs(ay - by) > 28) return ay - by;
+              return (a.bbox?.x0 ?? 0) - (b.bbox?.x0 ?? 0);
+            });
+
+            const reindexedBlocks = nextBlocks.map((b, idx) => ({
+              ...b,
+              id: idx + 1,
+            }));
+
+            // Keep line bubbleGroups aligned cleanly with reindexed blocks
+            const nextLines = [...mergedResult.lines];
+            for (const ln of stripRes.lines) {
+              const matchedBlk = reindexedBlocks.find(
+                (blk) => blk.bbox && boxesOverlapVertical(blk.bbox, ln.bbox)
+              );
+              const dupLine = nextLines.some((el) =>
+                boxesOverlapVertical(el.bbox, ln.bbox)
+              );
+              if (!dupLine) {
+                nextLines.push({
+                  ...ln,
+                  bubbleGroup: matchedBlk?.id ?? ln.bubbleGroup,
+                });
+              }
+            }
+
+            mergedResult = {
+              ...mergedResult,
+              lines: nextLines,
+              groupedBlocks: reindexedBlocks,
+              elapsedMs: mergedResult.elapsedMs + stripRes.elapsedMs,
+            };
+            ocrCacheRef.current.set(cacheKey, mergedResult);
+            if (activePageRef.current?.id === page.id) {
+              setOcrResult(mergedResult);
+            }
+
+            if (y1 >= tileSet.totalHeight || y1 <= segCursor) break;
+            segCursor = y1;
           }
         }
 
-        nextBlocks.sort((a, b) => {
-          const ay = a.bbox?.y0 ?? 0;
-          const by = b.bbox?.y0 ?? 0;
-          if (Math.abs(ay - by) > 65) return ay - by;
-          return (a.bbox?.x0 ?? 0) - (b.bbox?.x0 ?? 0);
-        });
+        return mergedResult.groupedBlocks;
+      };
 
-        const reindexedBlocks = nextBlocks.map((b, idx) => ({ ...b, id: idx + 1 }));
-        const nextLines = [...mergedResult.lines, ...stripRes.lines];
-
-        mergedResult = {
-          ...mergedResult,
-          lines: nextLines,
-          groupedBlocks: reindexedBlocks,
-          elapsedMs: mergedResult.elapsedMs + stripRes.elapsedMs,
-        };
-        ocrCacheRef.current.set(cacheKey, mergedResult);
-        if (activePageRef.current?.id === page.id) {
-          setOcrResult(mergedResult);
-        }
-      }
-
-      return mergedResult.groupedBlocks;
+      const task = runBandScan().finally(() => {
+        isScanningVisibleRef.current = false;
+        if (!background) setIsScanning(false);
+        bandInFlightRef.current.delete(lockKey);
+      });
+      bandInFlightRef.current.set(lockKey, task);
+      return task;
     },
     []
   );
 
-  // Continuous live reading loop (Play / Pause without re-reading past bubbles)
+  // Quiet background look-ahead OCR whenever page opens or user scrolls
+  useEffect(() => {
+    const tileSet = tileSetRef.current;
+    const page = activePage;
+    if (!tileSet || !page || renderedTiles.length === 0) return;
+
+    const timer = window.setTimeout(() => {
+      const { visY0, visY1 } = getVisibleCanvasYRange();
+      void ensureOcrForRange(
+        tileSet,
+        page,
+        Math.max(0, visY0 - 100),
+        Math.min(tileSet.totalHeight, visY1 + 1400),
+        { background: true }
+      )
+        .then(() => {
+          if (liveReadingRef.current) {
+            liveWakeupRef.current?.();
+          }
+        })
+        .catch(() => {});
+    }, 180);
+
+    return () => window.clearTimeout(timer);
+  }, [activePage?.id, renderedTiles, ensureOcrForRange, getVisibleCanvasYRange]);
+
+  // Helper to filter blocks strictly visible inside the user's current screen viewport
+  const pickNextVisibleUnreadBlock = useCallback(
+    (
+      blocks: OcrGroupedBlock[],
+      pageId: string,
+      visY0: number,
+      visY1: number
+    ): {
+      current: OcrGroupedBlock | null;
+      upcoming: OcrGroupedBlock[];
+    } => {
+      const visibleUnread = blocks.filter((b) => {
+        const key = makeBlockKey(pageId, b);
+        if (readBlockKeysRef.current.has(key)) return false;
+        if (!b.bbox) return true;
+        const bHeight = Math.max(1, b.bbox.y1 - b.bbox.y0);
+        const visiblePart =
+          Math.min(b.bbox.y1, visY1 + 18) - Math.max(b.bbox.y0, visY0 - 18);
+        return visiblePart >= Math.min(18, bHeight * 0.45);
+      });
+
+      return {
+        current: visibleUnread[0] ?? null,
+        upcoming: visibleUnread.slice(1, 3),
+      };
+    },
+    []
+  );
+
+  // Continuous live reading loop (Play / Pause without stale off-screen phrases)
   const kickLiveReadingLoop = useCallback(() => {
     if (liveLoopRunningRef.current) {
       liveWakeupRef.current?.();
@@ -591,12 +785,12 @@ export const ReaderWorkspace: React.FC<ReaderWorkspaceProps> = ({
       liveLoopRunningRef.current = true;
       try {
         while (liveReadingRef.current) {
-          const canvas = renderedCanvasRef.current;
+          const tileSet = tileSetRef.current;
           const page = activePageRef.current;
-          if (!canvas || !page) {
+          if (!tileSet || !page) {
             await new Promise<void>((resolve) => {
               liveWakeupRef.current = resolve;
-              window.setTimeout(resolve, 160);
+              window.setTimeout(resolve, 140);
             });
             liveWakeupRef.current = null;
             continue;
@@ -605,9 +799,15 @@ export const ReaderWorkspace: React.FC<ReaderWorkspaceProps> = ({
           const { visY0, visY1 } = getVisibleCanvasYRange();
           let blocks: OcrGroupedBlock[] = [];
           try {
-            blocks = await ensureOcrForVisibleRange(canvas, page, visY0, visY1);
+            blocks = await ensureOcrForRange(
+              tileSet,
+              page,
+              Math.max(0, visY0 - 80),
+              Math.min(tileSet.totalHeight, visY1 + 360)
+            );
           } catch (err) {
             setIsScanning(false);
+            isScanningVisibleRef.current = false;
             setTtsError(
               err instanceof Error ? err.message : 'Ошибка OCR во время чтения.'
             );
@@ -616,27 +816,35 @@ export const ReaderWorkspace: React.FC<ReaderWorkspaceProps> = ({
           if (!liveReadingRef.current) break;
           if (activePageRef.current?.id !== page.id) continue;
 
-          // Find first unread block visible on screen (or touching visible region)
-          const nextBlock = blocks.find((b) => {
-            const key = makeBlockKey(page.id, b);
-            if (readBlockKeysRef.current.has(key)) return false;
-            if (!b.bbox) return true;
-            const centerY = (b.bbox.y0 + b.bbox.y1) / 2;
-            const inWindow =
-              b.bbox.y1 >= visY0 - 60 && b.bbox.y0 <= visY1 + 55;
-            const centerVisible = centerY >= visY0 - 40 && centerY <= visY1 + 45;
-            return inWindow || centerVisible;
-          });
+          // Re-measure visible window right after OCR completes in case user scrolled
+          const freshRange = getVisibleCanvasYRange();
+          const { current: nextBlock, upcoming } = pickNextVisibleUnreadBlock(
+            blocks,
+            page.id,
+            freshRange.visY0,
+            freshRange.visY1
+          );
+          pendingVisibleUnreadRef.current = Boolean(nextBlock);
+
+          // Kick off background look-ahead OCR for lower panels silently
+          if (freshRange.visY1 + 1500 <= tileSet.totalHeight + 1400) {
+            void ensureOcrForRange(
+              tileSet,
+              page,
+              freshRange.visY1,
+              Math.min(tileSet.totalHeight, freshRange.visY1 + 1500),
+              { background: true }
+            ).catch(() => {});
+          }
 
           if (!nextBlock) {
             setScanStatus(
               blocks.length === 0
-                ? 'На видимом участке реплик нет — пролистайте вниз.'
-                : 'Прочитано всё на экране — пролистайте вниз к новым репликам.'
+                ? 'На экране реплик нет — листайте вниз.'
+                : 'Всё на экране прочитано — листайте вниз.'
             );
-            // Wait until user scrolls, auto-scroll advances, or page changes
             await new Promise<void>((resolve) => {
-              const timer = window.setTimeout(resolve, 450);
+              const timer = window.setTimeout(resolve, 260);
               liveWakeupRef.current = () => {
                 window.clearTimeout(timer);
                 resolve();
@@ -646,12 +854,24 @@ export const ReaderWorkspace: React.FC<ReaderWorkspaceProps> = ({
             continue;
           }
 
+          // Prefetch next 1-2 blocks immediately so voice transitions have zero pause
+          for (const up of upcoming) {
+            prefetchBlockWav({
+              block: up,
+              lang: ocrLangRef.current,
+              voiceMode: voiceModeRef.current,
+              rate: settingsRef.current.speechRate,
+              voiceProfiles: voiceProfilesRef.current,
+              expressiveMode: settingsRef.current.expressiveMode,
+            });
+          }
+
           const blockKey = makeBlockKey(page.id, nextBlock);
           isSpeakingNowRef.current = true;
           activeLiveBlockRef.current = nextBlock;
           setSpeakingBlockId(nextBlock.id);
           setTtsError(null);
-          setScanStatus(`Читаю реплику #${nextBlock.id}...`);
+          setScanStatus(`Читаю реплику #${nextBlock.id}: ${nextBlock.text.slice(0, 32)}...`);
 
           try {
             const { completed } = await speakSingleBlockAwaitable({
@@ -672,7 +892,6 @@ export const ReaderWorkspace: React.FC<ReaderWorkspaceProps> = ({
             setDownloadProgress(null);
 
             if (!liveReadingRef.current) {
-              // Paused mid-block: keep block unread so resume continues cleanly
               setSpeakingBlockId(null);
               activeLiveBlockRef.current = null;
               break;
@@ -684,14 +903,25 @@ export const ReaderWorkspace: React.FC<ReaderWorkspaceProps> = ({
               setSpeakingBlockId(null);
               activeLiveBlockRef.current = null;
 
+              const afterRange = getVisibleCanvasYRange();
+              const remaining = pickNextVisibleUnreadBlock(
+                blocks,
+                page.id,
+                afterRange.visY0,
+                afterRange.visY1
+              );
+              pendingVisibleUnreadRef.current = Boolean(remaining.current);
+
               const targetGender =
                 voiceModeRef.current === 'female'
                   ? 'female'
                   : voiceModeRef.current === 'male'
                     ? 'male'
                     : nextBlock.gender;
-              const pauseMs =
-                voiceProfilesRef.current[targetGender]?.pauseMs ?? 180;
+              const pauseMs = Math.min(
+                220,
+                voiceProfilesRef.current[targetGender]?.pauseMs ?? 140
+              );
               await new Promise<void>((resolve) => {
                 const timer = window.setTimeout(resolve, pauseMs);
                 liveWakeupRef.current = () => {
@@ -703,6 +933,7 @@ export const ReaderWorkspace: React.FC<ReaderWorkspaceProps> = ({
             }
           } catch (err) {
             isSpeakingNowRef.current = false;
+            pendingVisibleUnreadRef.current = false;
             setSynthesizingBlockId(null);
             setDownloadProgress(null);
             setSpeakingBlockId(null);
@@ -718,13 +949,14 @@ export const ReaderWorkspace: React.FC<ReaderWorkspaceProps> = ({
       } finally {
         liveLoopRunningRef.current = false;
         isSpeakingNowRef.current = false;
+        pendingVisibleUnreadRef.current = false;
         setSynthesizingBlockId(null);
         setDownloadProgress(null);
       }
     };
 
     void runLoop();
-  }, [ensureOcrForVisibleRange, getVisibleCanvasYRange]);
+  }, [ensureOcrForRange, getVisibleCanvasYRange, pickNextVisibleUnreadBlock]);
 
   const handleToggleLiveReading = () => {
     if (liveReadingActive) {
@@ -735,6 +967,7 @@ export const ReaderWorkspace: React.FC<ReaderWorkspaceProps> = ({
       setSpeakingBlockId(null);
       activeLiveBlockRef.current = null;
       isSpeakingNowRef.current = false;
+      pendingVisibleUnreadRef.current = false;
       setScanStatus('Озвучка на паузе');
     } else {
       setTtsError(null);
@@ -753,7 +986,7 @@ export const ReaderWorkspace: React.FC<ReaderWorkspaceProps> = ({
     }
   };
 
-  // Smooth Auto-Scroll down loop (with automatic page advance at bottom)
+  // Smooth Auto-Scroll down loop (syncs cleanly with live OCR & speaking)
   useEffect(() => {
     if (!autoScrollActive) return;
     let rafId = 0;
@@ -766,7 +999,14 @@ export const ReaderWorkspace: React.FC<ReaderWorkspaceProps> = ({
       lastTs = now;
 
       const vp = viewportRef.current;
-      if (vp && now >= pageTurnCooldownRef.current) {
+      // Pause smooth scroll gently while speaking or preparing visible OCR so text isn't skipped
+      const waitForSpeech =
+        liveReadingRef.current &&
+        (isSpeakingNowRef.current ||
+          isScanningVisibleRef.current ||
+          pendingVisibleUnreadRef.current);
+
+      if (vp && now >= pageTurnCooldownRef.current && !waitForSpeech) {
         const maxScroll = Math.max(0, vp.scrollHeight - vp.clientHeight);
         if (vp.scrollTop < maxScroll - 1.5) {
           bottomReachedAt = null;
@@ -779,7 +1019,6 @@ export const ReaderWorkspace: React.FC<ReaderWorkspaceProps> = ({
             liveWakeupRef.current?.();
           }
         } else {
-          // Reached bottom of current page
           const series = activeSeriesRef.current;
           const idx = safePageIdxRef.current;
           if (series && idx < series.pages.length - 1) {
@@ -795,7 +1034,6 @@ export const ReaderWorkspace: React.FC<ReaderWorkspaceProps> = ({
               bottomReachedAt = null;
             }
           } else if (!isSpeakingNowRef.current && maxScroll > 0) {
-            // Last page bottom reached
             setAutoScrollActive(false);
             return;
           }
@@ -861,20 +1099,20 @@ export const ReaderWorkspace: React.FC<ReaderWorkspaceProps> = ({
     try {
       setTtsError(null);
       const recorder = new LiveSessionRecorder(settingsRef.current.videoQuality, () => {
-        const offscreen = renderedCanvasRef.current;
+        const tileSet = tileSetRef.current;
         const vp = viewportRef.current;
-        const cvEl = previewCanvasRef.current;
+        const wrapEl = canvasWrapperRef.current;
         const series = activeSeriesRef.current;
-        if (!offscreen) return null;
+        if (!tileSet) return null;
 
         let visibleNorm = { x: 0, y: 0, w: 1, h: 1 };
-        if (vp && cvEl && cvEl.clientWidth > 0 && cvEl.clientHeight > 0) {
+        if (vp && wrapEl && wrapEl.clientWidth > 0 && wrapEl.clientHeight > 0) {
           const vpRect = vp.getBoundingClientRect();
-          const cvRect = cvEl.getBoundingClientRect();
-          const nx = Math.max(0, (vpRect.left - cvRect.left) / cvRect.width);
-          const ny = Math.max(0, (vpRect.top - cvRect.top) / cvRect.height);
-          const nw = Math.min(1 - nx, vpRect.width / cvRect.width);
-          const nh = Math.min(1 - ny, vpRect.height / cvRect.height);
+          const wrapRect = wrapEl.getBoundingClientRect();
+          const nx = Math.max(0, (vpRect.left - wrapRect.left) / wrapRect.width);
+          const ny = Math.max(0, (vpRect.top - wrapRect.top) / wrapRect.height);
+          const nw = Math.min(1 - nx, vpRect.width / wrapRect.width);
+          const nh = Math.min(1 - ny, vpRect.height / wrapRect.height);
           if (nw > 0.02 && nh > 0.02) {
             visibleNorm = { x: nx, y: ny, w: nw, h: nh };
           }
@@ -883,7 +1121,7 @@ export const ReaderWorkspace: React.FC<ReaderWorkspaceProps> = ({
         const curIdx = safePageIdxRef.current + 1;
         const total = series?.pages.length ?? 1;
         return {
-          canvas: offscreen,
+          tileSet,
           visibleNorm,
           pageLabel: `${series?.title || 'Манга'} · Стр. ${curIdx}/${total}`,
           activeBlock: activeLiveBlockRef.current,
@@ -907,7 +1145,7 @@ export const ReaderWorkspace: React.FC<ReaderWorkspaceProps> = ({
 
   // Manual full-page OCR + speak
   const handleRunOcrAndSpeak = async () => {
-    if (!renderedCanvasRef.current || !activePage) return;
+    if (!tileSetRef.current || !activePage) return;
     setLiveReadingActive(false);
     liveReadingRef.current = false;
     stopAllSpeech();
@@ -920,7 +1158,7 @@ export const ReaderWorkspace: React.FC<ReaderWorkspaceProps> = ({
 
     try {
       const result = await runComicOcr({
-        canvas: renderedCanvasRef.current,
+        canvas: tileSetRef.current,
         page: activePage,
         lang: ocrLang,
         direction,
@@ -1033,6 +1271,7 @@ export const ReaderWorkspace: React.FC<ReaderWorkspaceProps> = ({
     onUpdatePageBubbles(activeSeries.id, activePage.id, invented);
     const cacheKey = `${activePage.id}:${ocrLang}:${contrastPreview}`;
     ocrCacheRef.current.delete(cacheKey);
+    scannedBandsRef.current.delete(cacheKey);
     setScanStatus('Добавлены реплики для сцены. Нажмите «Воспроизвести» или «Распознать и озвучить».');
   };
 
@@ -1042,18 +1281,23 @@ export const ReaderWorkspace: React.FC<ReaderWorkspaceProps> = ({
     w: number;
     h: number;
   }) => {
-    const srcCanvas = renderedCanvasRef.current;
-    if (!srcCanvas || !activeSeries || !activePage) return;
+    const tileSet = tileSetRef.current;
+    if (!tileSet || !activeSeries || !activePage) return;
 
-    const sx = subCrop ? Math.max(0, Math.round(subCrop.x * srcCanvas.width)) : 0;
-    const sy = subCrop ? Math.max(0, Math.round(subCrop.y * srcCanvas.height)) : 0;
-    const sw = subCrop ? Math.max(16, Math.round(subCrop.w * srcCanvas.width)) : srcCanvas.width;
-    const sh = subCrop ? Math.max(16, Math.round(subCrop.h * srcCanvas.height)) : srcCanvas.height;
+    const sx = subCrop ? Math.max(0, Math.round(subCrop.x * tileSet.width)) : 0;
+    const sy = subCrop ? Math.max(0, Math.round(subCrop.y * tileSet.totalHeight)) : 0;
+    const sw = subCrop ? Math.max(16, Math.round(subCrop.w * tileSet.width)) : tileSet.width;
+    const sh = subCrop ? Math.max(16, Math.round(subCrop.h * tileSet.totalHeight)) : tileSet.totalHeight;
 
+    const outW = Math.min(sw, 1800);
+    const outH = Math.min(sh, 10000);
     const out = document.createElement('canvas');
-    out.width = sw;
-    out.height = sh;
-    out.getContext('2d')?.drawImage(srcCanvas, sx, sy, sw, sh, 0, 0, sw, sh);
+    out.width = outW;
+    out.height = outH;
+    const oCtx = out.getContext('2d');
+    if (oCtx) {
+      drawTileSetRegion(tileSet, sx, sy, sw, sh, oCtx, 0, 0, outW, outH);
+    }
 
     const blob = await new Promise<Blob | null>((resolve) =>
       out.toBlob((b) => resolve(b), 'image/png')
@@ -1127,7 +1371,7 @@ export const ReaderWorkspace: React.FC<ReaderWorkspaceProps> = ({
     if (
       !activeSeries ||
       !activePage ||
-      !renderedCanvasRef.current ||
+      !tileSetRef.current ||
       !ocrResult ||
       ocrResult.groupedBlocks.length === 0
     ) {
@@ -1141,7 +1385,7 @@ export const ReaderWorkspace: React.FC<ReaderWorkspaceProps> = ({
 
     try {
       const res = await exportNarratedVideoWebm({
-        pageCanvas: renderedCanvasRef.current,
+        pageCanvas: tileSetRef.current,
         blocks: ocrResult.groupedBlocks,
         lines: ocrResult.lines,
         lang: ocrLang,
@@ -1200,10 +1444,16 @@ export const ReaderWorkspace: React.FC<ReaderWorkspaceProps> = ({
   };
 
   const baseDisplayWidth = Math.max(680, viewportWidth - 32);
-  const zoomedWidth = Math.round(baseDisplayWidth * (zoomPercent / 100));
-  const zoomedHeight = Math.round(
-    zoomedWidth * (canvasDims.h / Math.max(1, canvasDims.w))
+  const fitMaxH = typeof window !== 'undefined' ? Math.max(360, window.innerHeight * 0.68) : 560;
+  const fitScale = Math.min(
+    (Math.max(360, viewportWidth - 40)) / Math.max(1, canvasDims.w),
+    fitMaxH / Math.max(1, canvasDims.h)
   );
+  const displayWidth =
+    zoomMode === 'zoom'
+      ? Math.round(baseDisplayWidth * (zoomPercent / 100))
+      : Math.max(240, Math.round(canvasDims.w * fitScale));
+  const displayScale = displayWidth / Math.max(1, canvasDims.w);
 
   const rightSidebarControls = activeSeries && activePage && (
     <div className="space-y-4">
@@ -1924,6 +2174,16 @@ export const ReaderWorkspace: React.FC<ReaderWorkspaceProps> = ({
               onScroll={() => {
                 if (liveReadingRef.current) {
                   liveWakeupRef.current?.();
+                } else if (tileSetRef.current && activePage) {
+                  const tileSet = tileSetRef.current;
+                  const { visY0, visY1 } = getVisibleCanvasYRange();
+                  void ensureOcrForRange(
+                    tileSet,
+                    activePage,
+                    Math.max(0, visY0 - 60),
+                    Math.min(tileSet.totalHeight, visY1 + 1200),
+                    { background: true }
+                  ).catch(() => {});
                 }
               }}
               onWheel={(e) => {
@@ -1994,26 +2254,21 @@ export const ReaderWorkspace: React.FC<ReaderWorkspaceProps> = ({
                     });
                   }}
                   onMouseLeave={() => setMagnifierPos(null)}
-                  className="relative inline-block overflow-hidden rounded-lg shadow-sm"
+                  className="relative inline-flex flex-col overflow-hidden rounded-lg shadow-sm"
                 >
-                  <canvas
-                    ref={previewCanvasRef}
-                    style={
-                      zoomMode === 'zoom'
-                        ? { width: `${zoomedWidth}px`, height: `${zoomedHeight}px` }
-                        : undefined
-                    }
-                    className={
-                      zoomMode === 'fit'
-                        ? 'block max-h-[70vh] w-auto max-w-full rounded-lg'
-                        : 'block max-w-none rounded-lg'
-                    }
-                  />
+                  {renderedTiles.map((tile, idx) => (
+                    <TileCanvasView
+                      key={`${activePage.id}-tile-${idx}`}
+                      tile={tile}
+                      displayWidth={displayWidth}
+                      displayHeight={Math.max(1, Math.round(tile.height * displayScale))}
+                    />
+                  ))}
 
-                  {/* OCR Speech Bubble Overlay */}
-                  {showOverlay && ocrResult && previewCanvasRef.current && (
+                  {/* OCR Speech Bubble Overlay spanning full tile stack */}
+                  {showOverlay && ocrResult && canvasDims.w > 0 && canvasDims.h > 0 && (
                     <svg
-                      viewBox={`0 0 ${previewCanvasRef.current.width} ${previewCanvasRef.current.height}`}
+                      viewBox={`0 0 ${canvasDims.w} ${canvasDims.h}`}
                       className="pointer-events-none absolute inset-0 h-full w-full"
                     >
                       {ocrResult.lines.map((line) => {

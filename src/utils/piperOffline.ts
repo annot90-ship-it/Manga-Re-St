@@ -110,11 +110,11 @@ const configCache = new Map<PiperVoiceId, PiperModelConfig>();
 const inFlightSyntheses = new Map<string, Promise<ArrayBuffer>>();
 const wavMemoryCache = new Map<string, ArrayBuffer>();
 
-let lowMemoryMode = true;
+let lowMemoryMode = false;
 
 export function setLowMemoryMode(enabled: boolean): void {
   lowMemoryMode = enabled;
-  const maxSessions = enabled ? 1 : 2;
+  const maxSessions = enabled ? 1 : 4;
   while (sessionCache.size > maxSessions) {
     const oldestKey = sessionCache.keys().next().value;
     if (!oldestKey) break;
@@ -359,7 +359,7 @@ async function getOrCreateSession(
     return cached;
   }
 
-  const maxSessions = lowMemoryMode ? 1 : 2;
+  const maxSessions = lowMemoryMode ? 1 : 4;
   while (sessionCache.size >= maxSessions) {
     const oldestKey = sessionCache.keys().next().value;
     if (!oldestKey) break;
@@ -381,6 +381,20 @@ async function getOrCreateSession(
 
   sessionCache.set(voiceId, session);
   return session;
+}
+
+export async function warmUpPiperVoices(
+  voiceIds: PiperVoiceId[],
+  onProgress?: (info: PiperProgressInfo) => void
+): Promise<void> {
+  const unique = Array.from(new Set(voiceIds));
+  await getPhonemizerFactory().catch(() => null);
+  for (const voiceId of unique) {
+    await Promise.all([
+      getModelConfig(voiceId).catch(() => null),
+      getOrCreateSession(voiceId, undefined, onProgress).catch(() => null),
+    ]);
+  }
 }
 
 const SAFE_YO_WORDS: Record<string, string> = {

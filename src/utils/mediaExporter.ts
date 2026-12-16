@@ -4,6 +4,7 @@ import type {
   OcrLineBox,
   VoiceMode,
 } from '../types/manga';
+import { drawTileSetRegion, type CanvasTileSet } from './canvasCompositor';
 import { synthesizeBlockWav, type TtsProgressInfo } from './ttsEngine';
 import type { SpeakerGender } from './voiceAi';
 import {
@@ -305,7 +306,7 @@ export async function exportNarratedAudioWav(params: {
 }
 
 export async function exportNarratedVideoWebm(params: {
-  pageCanvas: HTMLCanvasElement;
+  pageCanvas: HTMLCanvasElement | CanvasTileSet;
   blocks: OcrGroupedBlock[];
   lines?: OcrLineBox[];
   lang: OcrLanguage;
@@ -343,7 +344,15 @@ export async function exportNarratedVideoWebm(params: {
   const vCtx = videoCanvas.getContext('2d');
   if (!vCtx) throw new Error('Не удалось создать видео-контекст Canvas.');
 
-  const pageAspect = params.pageCanvas.width / Math.max(1, params.pageCanvas.height);
+  const isTiles = 'tiles' in params.pageCanvas;
+  const srcW = isTiles
+    ? (params.pageCanvas as CanvasTileSet).width
+    : (params.pageCanvas as HTMLCanvasElement).width;
+  const srcH = isTiles
+    ? (params.pageCanvas as CanvasTileSet).totalHeight
+    : (params.pageCanvas as HTMLCanvasElement).height;
+
+  const pageAspect = srcW / Math.max(1, srcH);
   const padY = 28;
   const availH = targetH - padY * 2;
   const drawH = availH;
@@ -354,8 +363,8 @@ export async function exportNarratedVideoWebm(params: {
   // Compute bounding rectangle per bubble group
   const groupRectMap = new Map<number, { x: number; y: number; w: number; h: number }>();
   if (params.lines && params.lines.length > 0) {
-    const scaleX = drawW / Math.max(1, params.pageCanvas.width);
-    const scaleY = drawH / Math.max(1, params.pageCanvas.height);
+    const scaleX = drawW / Math.max(1, srcW);
+    const scaleY = drawH / Math.max(1, srcH);
     for (const ln of params.lines) {
       const prev = groupRectMap.get(ln.bubbleGroup);
       const rx = drawX + ln.bbox.x0 * scaleX;
@@ -401,7 +410,22 @@ export async function exportNarratedVideoWebm(params: {
     vCtx.save();
     vCtx.shadowColor = 'rgba(0,0,0,0.55)';
     vCtx.shadowBlur = 24;
-    vCtx.drawImage(params.pageCanvas, drawX, drawY, drawW, drawH);
+    if (isTiles) {
+      drawTileSetRegion(
+        params.pageCanvas as CanvasTileSet,
+        0,
+        0,
+        srcW,
+        srcH,
+        vCtx,
+        drawX,
+        drawY,
+        drawW,
+        drawH
+      );
+    } else {
+      vCtx.drawImage(params.pageCanvas as HTMLCanvasElement, drawX, drawY, drawW, drawH);
+    }
     vCtx.restore();
 
     // Highlight active bubble region

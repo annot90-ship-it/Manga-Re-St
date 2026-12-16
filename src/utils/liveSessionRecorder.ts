@@ -1,8 +1,10 @@
 import type { OcrGroupedBlock } from '../types/manga';
+import { drawTileSetRegion, type CanvasTileSet } from './canvasCompositor';
 import { acquireTtsAudioTap } from './ttsEngine';
 
 export interface LiveRecorderFrameState {
-  canvas: HTMLCanvasElement;
+  canvas?: HTMLCanvasElement | null;
+  tileSet?: CanvasTileSet | null;
   visibleNorm: { x: number; y: number; w: number; h: number };
   pageLabel: string;
   activeBlock: OcrGroupedBlock | null;
@@ -55,7 +57,6 @@ export class LiveSessionRecorder {
 
   start(): void {
     const targetW = this.videoCanvas.width;
-    const targetH = this.videoCanvas.height;
 
     this.drawCurrentFrame();
     this.thumbnailDataUrl = this.videoCanvas.toDataURL('image/jpeg', 0.82);
@@ -135,15 +136,18 @@ export class LiveSessionRecorder {
     vCtx.fillRect(0, 0, targetW, targetH);
 
     const state = this.getFrameState();
-    if (!state || !state.canvas || state.canvas.width === 0 || state.canvas.height === 0) {
-      return;
-    }
+    if (!state) return;
 
-    const src = state.canvas;
-    const sx = Math.max(0, Math.min(src.width - 1, state.visibleNorm.x * src.width));
-    const sy = Math.max(0, Math.min(src.height - 1, state.visibleNorm.y * src.height));
-    const sw = Math.max(16, Math.min(src.width - sx, state.visibleNorm.w * src.width));
-    const sh = Math.max(16, Math.min(src.height - sy, state.visibleNorm.h * src.height));
+    const tileSet = state.tileSet ?? null;
+    const srcCanvas = state.canvas ?? null;
+    const srcW = tileSet ? tileSet.width : srcCanvas?.width ?? 0;
+    const srcH = tileSet ? tileSet.totalHeight : srcCanvas?.height ?? 0;
+    if (srcW === 0 || srcH === 0) return;
+
+    const sx = Math.max(0, Math.min(srcW - 1, state.visibleNorm.x * srcW));
+    const sy = Math.max(0, Math.min(srcH - 1, state.visibleNorm.y * srcH));
+    const sw = Math.max(16, Math.min(srcW - sx, state.visibleNorm.w * srcW));
+    const sh = Math.max(16, Math.min(srcH - sy, state.visibleNorm.h * srcH));
 
     const padX = 36;
     const padY = 24;
@@ -163,10 +167,13 @@ export class LiveSessionRecorder {
     vCtx.save();
     vCtx.shadowColor = 'rgba(0, 0, 0, 0.5)';
     vCtx.shadowBlur = 22;
-    vCtx.drawImage(src, sx, sy, sw, sh, drawX, drawY, drawW, drawH);
+    if (tileSet) {
+      drawTileSetRegion(tileSet, sx, sy, sw, sh, vCtx, drawX, drawY, drawW, drawH);
+    } else if (srcCanvas) {
+      vCtx.drawImage(srcCanvas, sx, sy, sw, sh, drawX, drawY, drawW, drawH);
+    }
     vCtx.restore();
 
-    // Active speech bubble highlight mapped to visible slice
     if (state.highlightBubble && state.activeBlock?.bbox) {
       const b = state.activeBlock.bbox;
       const scaleX = drawW / sw;
@@ -193,7 +200,6 @@ export class LiveSessionRecorder {
       }
     }
 
-    // Subtle page tag at top left
     if (state.pageLabel) {
       vCtx.save();
       vCtx.font = '600 15px "Plus Jakarta Sans", sans-serif';
@@ -209,7 +215,6 @@ export class LiveSessionRecorder {
       vCtx.restore();
     }
 
-    // Subtitles scrim
     if (state.burnSubtitles && state.activeBlock) {
       const text = state.activeBlock.text.trim();
       if (text && !this.seenTranscript.has(text)) {

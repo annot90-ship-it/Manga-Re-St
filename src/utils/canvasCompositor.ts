@@ -1,5 +1,14 @@
 import type { BubbleOverlay, ComicPage, OcrLanguage } from '../types/manga';
 
+export interface CanvasTileSet {
+  width: number;
+  totalHeight: number;
+  tileHeight: number;
+  tiles: HTMLCanvasElement[];
+}
+
+export const MAX_TILE_HEIGHT = 3800;
+
 function wrapText(ctx: CanvasRenderingContext2D, text: string, maxWidth: number): string[] {
   const words = text.split(/\s+/).filter(Boolean);
   const hasSpaces = words.length > 1 || text.includes(' ');
@@ -39,10 +48,11 @@ function drawBubble(
   bubble: BubbleOverlay,
   canvasW: number,
   canvasH: number,
-  lang: OcrLanguage
+  lang: OcrLanguage,
+  yOffset = 0
 ): void {
   const x = bubble.x * canvasW;
-  const y = bubble.y * canvasH;
+  const y = bubble.y * canvasH - yOffset;
   const w = bubble.w * canvasW;
   const h = bubble.h * canvasH;
   const isNarration = bubble.style === 'narration';
@@ -93,7 +103,6 @@ function drawBubble(
     ctx.stroke();
   }
 
-  // Fit text cleanly inside bubble bounds so nothing clips or overflows
   const text = bubble.textByLang[lang] || bubble.defaultText;
   const padX = Math.max(14, w * 0.07);
   const padY = Math.max(10, h * 0.09);
@@ -126,18 +135,56 @@ function drawBubble(
   ctx.restore();
 }
 
-export async function renderPageToCanvas(
-  page: ComicPage,
-  lang: OcrLanguage,
-  contrastMode: 'normal' | 'legacy178' | 'adaptive' = 'normal'
-): Promise<HTMLCanvasElement> {
+function applyContrastFilter(
+  ctx: CanvasRenderingContext2D,
+  w: number,
+  h: number,
+  contrastMode: 'normal' | 'legacy178' | 'adaptive'
+): void {
+  if (contrastMode === 'normal') return;
+  const imgData = ctx.getImageData(0, 0, w, h);
+  const d = imgData.data;
+  if (contrastMode === 'legacy178') {
+    for (let i = 0; i < d.length; i += 4) {
+      const gray = (d[i] * 30 + d[i + 1] * 59 + d[i + 2] * 11) / 100;
+      const v = gray < 178 ? 0 : 255;
+      d[i] = v;
+      d[i + 1] = v;
+      d[i + 2] = v;
+    }
+  } else if (contrastMode === 'adaptive') {
+    for (let i = 0; i < d.length; i += 4) {
+      const gray = 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2];
+      const boosted = Math.max(0, Math.min(255, (gray - 128) * 1.35 + 128));
+      d[i] = boosted;
+      d[i + 1] = boosted;
+      d[i + 2] = boosted;
+    }
+  }
+  ctx.putImageData(imgData, 0, 0);
+}
+
+async function loadImageElement(src: string): Promise<HTMLImageElement> {
   const img = new Image();
   img.crossOrigin = 'anonymous';
   await new Promise<void>((resolve, reject) => {
     img.onload = () => resolve();
     img.onerror = () => reject(new Error('Не удалось загрузить изображение страницы'));
-    img.src = page.imageSrc;
+    img.src = src;
   });
+  return img;
+}
+
+/**
+ * Renders any comic page or ultra-tall manhwa strip as full-resolution vertical tiles
+ * without ever squishing or clamping tall images below crisp legibility.
+ */
+export async function renderPageToTiles(
+  page: ComicPage,
+  lang: OcrLanguage,
+  contrastMode: 'normal' | 'legacy178' | 'adaptive' = 'normal'
+): Promise<CanvasTileSet> {
+  const img = await loadImageElement(page.imageSrc);
 
   const natW = img.naturalWidth || 900;
   const natH = img.naturalHeight || 1200;
@@ -147,56 +194,141 @@ export async function renderPageToCanvas(
   const sh = page.crop ? Math.round(page.crop.h * natH) : natH;
 
   const hasOverlayBubbles = Boolean(page.bubbles && page.bubbles.length > 0);
-  const maxWidth = hasOverlayBubbles ? 1100 : 2000;
-  let targetWidth = Math.min(maxWidth, Math.max(hasOverlayBubbles ? 780 : 960, sw));
-  let scale = targetWidth / sw;
-  let targetHeight = Math.round(sh * scale);
+  const maxWidth = hasOverlayBubbles ? 1100 : 1650;
+  const minWidth = hasOverlayBubbles ? 780 : 960;
+  const targetWidth = Math.min(maxWidth, Math.max(minWidth, sw));
+  const scale = targetWidth / Math.max(1, sw);
+  const totalHeight = Math.max(1, Math.round(sh * scale));
 
-  const MAX_CANVAS_HEIGHT = 15000;
-  if (targetHeight > MAX_CANVAS_HEIGHT) {
-    targetHeight = MAX_CANVAS_HEIGHT;
-    scale = targetHeight / sh;
-    targetWidth = Math.max(400, Math.round(sw * scale));
+  const tileHeight = MAX_TILE_HEIGHT;
+  const tileCount = Math.max(1, Math.ceil(totalHeight / tileHeight));
+  const tiles: HTMLCanvasElement[] = [];
+
+  for (let i = 0; i < tileCount; i++) {
+    const ty0 = i * tileHeight;
+    const th = Math.min(tileHeight, totalHeight - ty0);
+    const srcY0 = sy + ty0 / scale;
+    const srcH = th / scale;
+
+    const tile = document.createElement('canvas');
+    tile.width = targetWidth;
+    tile.height = th;
+    const ctx = tile.getContext('2d');
+    if (ctx) {
+      ctx.imageSmoothingEnabled = true;
+      ctx.imageSmoothingQuality = 'high';
+      ctx.drawImage(img, sx, srcY0, sw, srcH, 0, 0, targetWidth, th);
+
+      if (page.bubbles && page.bubbles.length > 0) {
+        for (const bubble of page.bubbles) {
+          drawBubble(ctx, bubble, targetWidth, totalHeight, lang, ty0);
+        }
+      }
+
+      applyContrastFilter(ctx, targetWidth, th, contrastMode);
+    }
+    tiles.push(tile);
   }
+
+  return {
+    width: targetWidth,
+    totalHeight,
+    tileHeight,
+    tiles,
+  };
+}
+
+/**
+ * Draws an arbitrary rectangle (sx, sy, sw, sh) from a CanvasTileSet onto targetCtx,
+ * seamlessly spanning across tile seams when needed.
+ */
+export function drawTileSetRegion(
+  tileSet: CanvasTileSet,
+  sx: number,
+  sy: number,
+  sw: number,
+  sh: number,
+  targetCtx: CanvasRenderingContext2D,
+  dx: number,
+  dy: number,
+  dw: number,
+  dh: number
+): void {
+  if (sw <= 0 || sh <= 0 || dw <= 0 || dh <= 0 || tileSet.tiles.length === 0) return;
+
+  const clampedSx = Math.max(0, Math.min(tileSet.width - 1, sx));
+  const clampedSy = Math.max(0, Math.min(tileSet.totalHeight - 1, sy));
+  const clampedSw = Math.max(1, Math.min(tileSet.width - clampedSx, sw));
+  const clampedSh = Math.max(1, Math.min(tileSet.totalHeight - clampedSy, sh));
+
+  const scaleX = dw / clampedSw;
+  const scaleY = dh / clampedSh;
+  const firstTile = Math.floor(clampedSy / tileSet.tileHeight);
+  const lastTile = Math.min(
+    tileSet.tiles.length - 1,
+    Math.floor((clampedSy + clampedSh - 0.01) / tileSet.tileHeight)
+  );
+
+  for (let t = firstTile; t <= lastTile; t++) {
+    const tile = tileSet.tiles[t];
+    const tileTop = t * tileSet.tileHeight;
+    const tileBottom = tileTop + tile.height;
+
+    const partTop = Math.max(clampedSy, tileTop);
+    const partBottom = Math.min(clampedSy + clampedSh, tileBottom);
+    const partH = partBottom - partTop;
+    if (partH <= 0) continue;
+
+    const localY = partTop - tileTop;
+    const outY = dy + (partTop - clampedSy) * scaleY;
+    const outH = partH * scaleY;
+
+    targetCtx.drawImage(
+      tile,
+      clampedSx,
+      localY,
+      clampedSw,
+      partH,
+      dx,
+      outY,
+      clampedSw * scaleX,
+      outH
+    );
+  }
+}
+
+export async function renderPageToCanvas(
+  page: ComicPage,
+  lang: OcrLanguage,
+  contrastMode: 'normal' | 'legacy178' | 'adaptive' = 'normal'
+): Promise<HTMLCanvasElement> {
+  const tileSet = await renderPageToTiles(page, lang, contrastMode);
+  if (tileSet.tiles.length === 1) {
+    return tileSet.tiles[0];
+  }
+
+  const MAX_SINGLE_H = 14000;
+  const scale = tileSet.totalHeight > MAX_SINGLE_H ? MAX_SINGLE_H / tileSet.totalHeight : 1;
+  const outW = Math.max(1, Math.round(tileSet.width * scale));
+  const outH = Math.max(1, Math.round(tileSet.totalHeight * scale));
 
   const canvas = document.createElement('canvas');
-  canvas.width = targetWidth;
-  canvas.height = targetHeight;
-
+  canvas.width = outW;
+  canvas.height = outH;
   const ctx = canvas.getContext('2d');
-  if (!ctx) return canvas;
-
-  ctx.drawImage(img, sx, sy, sw, sh, 0, 0, targetWidth, targetHeight);
-
-  if (page.bubbles && page.bubbles.length > 0) {
-    for (const bubble of page.bubbles) {
-      drawBubble(ctx, bubble, targetWidth, targetHeight, lang);
-    }
+  if (ctx) {
+    drawTileSetRegion(
+      tileSet,
+      0,
+      0,
+      tileSet.width,
+      tileSet.totalHeight,
+      ctx,
+      0,
+      0,
+      outW,
+      outH
+    );
   }
-
-  if (contrastMode === 'legacy178') {
-    const imgData = ctx.getImageData(0, 0, targetWidth, targetHeight);
-    const d = imgData.data;
-    for (let i = 0; i < d.length; i += 4) {
-      const gray = (d[i] * 30 + d[i + 1] * 59 + d[i + 2] * 11) / 100;
-      const v = gray < 178 ? 0 : 255;
-      d[i] = v;
-      d[i + 1] = v;
-      d[i + 2] = v;
-    }
-    ctx.putImageData(imgData, 0, 0);
-  } else if (contrastMode === 'adaptive') {
-    const imgData = ctx.getImageData(0, 0, targetWidth, targetHeight);
-    const d = imgData.data;
-    for (let i = 0; i < d.length; i += 4) {
-      const gray = 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2];
-      const boosted = Math.max(0, Math.min(255, (gray - 128) * 1.35 + 128));
-      d[i] = boosted;
-      d[i + 1] = boosted;
-      d[i + 2] = boosted;
-    }
-    ctx.putImageData(imgData, 0, 0);
-  }
-
   return canvas;
 }

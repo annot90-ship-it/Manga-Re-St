@@ -373,6 +373,12 @@ async function ensureSileroBundle(
   return task;
 }
 
+export async function warmUpSilero(
+  onProgress?: (info: SileroProgressInfo) => void
+): Promise<void> {
+  await ensureSileroBundle(undefined, onProgress).catch(() => null);
+}
+
 // ---------- Russian Text Normalization (Abbreviations + Numbers + Stray Latin) ----------
 
 const RU_ABBR: Record<string, string> = {

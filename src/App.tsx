@@ -24,6 +24,7 @@ import type {
 } from './types/manga';
 import { loadAppSettings, saveAppSettings } from './utils/appSettings';
 import { getLowMemoryMode, setLowMemoryMode } from './utils/piperOffline';
+import { warmUpOcrWorker } from './utils/ocrEngine';
 import {
   addSavedItem,
   clearAllSavedItems,
@@ -31,7 +32,7 @@ import {
   listSavedItems,
   renameSavedItem,
 } from './utils/savedStore';
-import { speakBlocks, stopAllSpeech } from './utils/ttsEngine';
+import { speakBlocks, stopAllSpeech, warmUpAllVoices } from './utils/ttsEngine';
 import type { SpeakerGender } from './utils/voiceAi';
 import {
   DEFAULT_VOICE_PROFILES,
@@ -113,6 +114,15 @@ export function App() {
 
   const [sidebarSlot, setSidebarSlot] = useState<HTMLDivElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const [warmupStatus, setWarmupStatus] = useState<{
+    label: string;
+    percent: number;
+    ready: boolean;
+  }>({
+    label: 'Подготовка голосов и OCR...',
+    percent: 5,
+    ready: false,
+  });
 
   useEffect(() => {
     const root = document.documentElement;
@@ -130,6 +140,50 @@ export function App() {
       .then((items) => setSavedItems(items))
       .catch(() => {});
   }, []);
+
+  // Preload all active neural voices + OCR worker right at startup
+  useEffect(() => {
+    let cancelled = false;
+    const runWarmup = async () => {
+      try {
+        await Promise.all([
+          warmUpOcrWorker(settings.defaultOcrLang).catch(() => {}),
+          warmUpAllVoices({
+            voiceProfiles,
+            onProgress: (label, percent) => {
+              if (!cancelled) {
+                setWarmupStatus({
+                  label,
+                  percent,
+                  ready: percent >= 100,
+                });
+              }
+            },
+          }),
+        ]);
+        if (!cancelled) {
+          setWarmupStatus({
+            label: 'Голоса и OCR готовы в памяти',
+            percent: 100,
+            ready: true,
+          });
+        }
+      } catch {
+        if (!cancelled) {
+          setWarmupStatus({
+            label: 'Голоса подгрузятся при чтении',
+            percent: 100,
+            ready: true,
+          });
+        }
+      }
+    };
+    const timer = window.setTimeout(() => void runWarmup(), 120);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [settings.defaultOcrLang, voiceProfiles]);
 
   const handleUpdateSettings = (next: AppSettings) => {
     setSettings(next);
@@ -541,6 +595,24 @@ export function App() {
               );
             })}
           </nav>
+
+          {/* Background Voice & OCR Preload Bar (hides cleanly once cached in RAM) */}
+          {!warmupStatus.ready && (
+            <div className="mt-3 rounded-xl border border-[#E5E0D8] bg-[#FAF8F5] px-3 py-2.5 dark:border-[#23262F] dark:bg-[#15171E]">
+              <div className="flex items-center justify-between text-[11px] font-medium text-[#4A453F] dark:text-[#D1D5DB]">
+                <span className="truncate">{warmupStatus.label}</span>
+                <span className="font-mono-tabular font-semibold text-[#D9381E]">
+                  {warmupStatus.percent}%
+                </span>
+              </div>
+              <div className="mt-1.5 h-1 w-full overflow-hidden rounded-full bg-[#E5E0D8] dark:bg-[#23262F]">
+                <div
+                  className="h-full bg-[#D9381E] transition-all duration-200"
+                  style={{ width: `${warmupStatus.percent}%` }}
+                />
+              </div>
+            </div>
+          )}
 
           {/* Portal Slot for Browser & Reader Contextual Panels */}
           <div ref={setSidebarSlot} className="mt-4 space-y-4" />
