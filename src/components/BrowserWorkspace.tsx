@@ -739,7 +739,11 @@ export const BrowserWorkspace: React.FC<BrowserWorkspaceProps> = ({
           <button
             type="button"
             onClick={() => {
-              setSubMode('webpage');
+              if (subMode !== 'webpage') {
+                setSubMode('webpage');
+                setSnippingActive(false);
+                return;
+              }
               setSnippingActive(false);
               void handleCaptureVisibleWebview();
             }}
