@@ -230,8 +230,8 @@ export function analyzeDialogueLine(params: {
   }
 
   // 3. Explicit header banners, dark boxes & rectangular caption frames -> Narrator unless direct 1st-person quote
-  const hasExplicitYaSelf = /\bя\b/i.test(cleanLower);
-  if (isExplicitNarrationFrame && !(hasExplicitYaSelf && /[«"!]/.test(trimmed))) {
+  const hasExplicitYaSelf = hasFirstPersonPronoun;
+  if (isExplicitNarrationFrame && !hasExplicitYaSelf) {
     const frameReason =
       frameKind === 'dark_box'
         ? 'Тёмная плашка повествования (рассказчик)'
