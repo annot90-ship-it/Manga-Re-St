@@ -1,5 +1,7 @@
 import * as cheerio from 'cheerio';
 import dns from 'node:dns/promises';
+import http from 'node:http';
+import https from 'node:https';
 import express from 'express';
 import type { Request, Response } from 'express';
 import fs from 'node:fs';
@@ -121,18 +123,67 @@ function validateExternalUrl(rawUrl: string): URL {
   return parsed;
 }
 
+function requestPinnedAddress(
+  url: URL,
+  address: { address: string; family: number },
+  init: RequestInit
+): Promise<Response> {
+  return new Promise((resolve, reject) => {
+    const headers = new Headers(init.headers);
+    headers.set('Accept-Encoding', 'identity');
+    const pinnedLookup = ((
+      _hostname: string,
+      options: { all?: boolean } | number | undefined,
+      callback: (...args: any[]) => void
+    ) => {
+      if (typeof options === 'object' && options?.all) {
+        callback(null, [{ address: address.address, family: address.family }]);
+      } else {
+        callback(null, address.address, address.family);
+      }
+    }) as never;
+    const client = url.protocol === 'https:' ? https : http;
+    const request = client.request(url, {
+      method: 'GET',
+      headers: Object.fromEntries(headers.entries()),
+      lookup: pinnedLookup,
+      signal: init.signal ?? undefined,
+    }, (incoming) => {
+      const responseHeaders = new Headers();
+      for (const [name, value] of Object.entries(incoming.headers)) {
+        if (Array.isArray(value)) value.forEach((item) => responseHeaders.append(name, item));
+        else if (typeof value === 'string') responseHeaders.set(name, value);
+      }
+      const status = incoming.statusCode || 502;
+      const body = [204, 205, 304].includes(status)
+        ? null
+        : Readable.toWeb(incoming) as ReadableStream;
+      if (body === null) incoming.resume();
+      const response = new Response(body, {
+        status,
+        statusText: incoming.statusMessage,
+        headers: responseHeaders,
+      });
+      Object.defineProperty(response, 'url', { value: url.href });
+      resolve(response);
+    });
+    request.once('error', reject);
+    request.end();
+  });
+}
+
 async function fetchExternalUrl(rawUrl: string, init: RequestInit = {}): Promise<Response> {
   let current = validateExternalUrl(rawUrl);
   for (let redirects = 0; redirects <= 5; redirects += 1) {
     const hostname = current.hostname.replace(/^\[|\]$/g, '');
     const addresses = net.isIP(hostname)
-      ? [{ address: hostname }]
+      ? [{ address: hostname, family: net.isIP(hostname) }]
       : await dns.lookup(hostname, { all: true, verbatim: true });
     if (!addresses.length || addresses.some(({ address }) => isPrivateOrBlockedHost(address))) {
       throw new Error('Адрес разрешается в локальную или зарезервированную сеть и заблокирован.');
     }
 
-    const response = await fetch(current.href, { ...init, redirect: 'manual' });
+    const response = await requestPinnedAddress(current, addresses[0], init);
     if (![301, 302, 303, 307, 308].includes(response.status)) return response;
     const location = response.headers.get('location');
     if (!location) return response;
