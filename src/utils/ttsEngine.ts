@@ -235,6 +235,9 @@ async function playWavBufferWithTimbre(params: {
 function prepareSpeechText(text: string): string {
   return text
     .replace(/(\p{L})-\s*\n\s*(?=\p{L})/gu, '$1')
+    .replace(/(?<!\p{L})(\p{Lu}{4,})(?!\p{L})/gu, (word) =>
+      word[0] + word.slice(1).toLowerCase()
+    )
     .split(/\s+/)
     .filter((token) => !/^[\p{P}\p{S}]+$/u.test(token))
     .join(' ')

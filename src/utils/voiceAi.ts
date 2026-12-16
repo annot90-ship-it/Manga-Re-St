@@ -51,7 +51,7 @@ const FEMALE_STRONG = [
   'знала', 'хотела', 'устала', 'ждала', 'могла', 'смогла', 'поняла',
   'увидела', 'забыла', 'осталась', 'пришла', 'ушла', 'боялась', 'надеялась',
   'готова', 'уверена', 'рада', 'должна', 'согласна', 'виновата', 'жива',
-  'сама', 'одна', 'девочка', 'девушка', 'подруга', 'госпожа',
+  'сама', 'одна', 'моя', 'девочка', 'девушка', 'подруга', 'госпожа',
 ];
 
 const MALE_STRONG = [
@@ -89,6 +89,9 @@ const NARRATION_CUES = [
 
 const FIRST_SECOND_PERSON_RE =
   /(^|\s)(я|мне|меня|мной|мною|мой|моя|моё|мое|мои|мы|нам|нас|наш|наша|ты|тебе|тебя|тобой|тобою|твой|твоя|вы|вам|вас|ваш|ваша|привет|эй|слушай|постой|прости|извини|спасибо|пожалуйста|помоги|стой|убирайся|молчи|скажи|ответь|смотри|подожди)(?=\s|$|[.,!?;:])/i;
+
+const FIRST_PERSON_PRONOUN_RE =
+  /(^|\s)(я|мне|меня|мной|мною|мой|моя|моё|мое|мои)(?=\s|$|[.,!?;:])/i;
 
 const THIRD_PERSON_PROSE_RE =
   /(^|\s)(он|она|они|его|её|их|история|легенда|прошло|прошёл|прошла|наступила|наступил|случилось|казалось|находился|находилась|жил|жила|существовал|существовала|оставался|оставалась)(?=\s|$|[.,!?;:])/i;
@@ -152,11 +155,17 @@ export function analyzeDialogueLine(params: {
     .replace(/[.,!?:;"'()«»…—–-]/g, ' ')
     .trim();
   const words = cleanLower.split(/\s+/).filter(Boolean);
+  const hasFirstPersonPronoun = FIRST_PERSON_PRONOUN_RE.test(cleanLower);
 
   if (mode === 'legacy') {
-    const hasF = words.some((w) => LEGACY_FEMALE.has(w));
-    const hasM = words.some((w) => LEGACY_MALE.has(w));
-    const gender: SpeakerGender = hasF && !hasM ? 'female' : 'male';
+    const hasF =
+      words.some((w) => LEGACY_FEMALE.has(w)) ||
+      (hasFirstPersonPronoun && words.some((w) => w.endsWith('ла') || w.endsWith('лась')));
+    const hasM =
+      words.some((w) => LEGACY_MALE.has(w)) ||
+      (hasFirstPersonPronoun && words.some((w) => w.endsWith('л') || w.endsWith('лся')));
+    const gender: SpeakerGender =
+      hasF && !hasM ? 'female' : hasM && !hasF ? 'male' : 'neutral';
     return {
       gender,
       emotion: 'calm',
@@ -259,24 +268,24 @@ export function analyzeDialogueLine(params: {
     const prev = i > 0 ? words[i - 1] : '';
 
     if (FEMALE_STRONG.includes(w)) {
-      const weight = prev === 'я' ? 3.5 : prev === 'ты' ? 1.0 : 2.1;
+      const weight = hasFirstPersonPronoun ? 3.5 : prev === 'я' ? 3.5 : prev === 'ты' ? 1.0 : 2.1;
       femaleScore += weight;
       reasons.push(`маркер «${w}»`);
     }
     if (MALE_STRONG.includes(w)) {
-      const weight = prev === 'я' ? 3.5 : prev === 'ты' ? 1.0 : 2.0;
+      const weight = hasFirstPersonPronoun ? 3.5 : prev === 'я' ? 3.5 : prev === 'ты' ? 1.0 : 2.0;
       maleScore += weight;
       reasons.push(`маркер «${w}»`);
     }
 
-    // Morphological heuristic: "я <verb>ла" vs "я <verb>л"
-    if (prev === 'я' && w.length >= 4) {
-      if (w.endsWith('ла') || w.endsWith('лась')) {
+    // Morphological heuristic scans the whole first-person phrase, not only the word after "я".
+    if (hasFirstPersonPronoun && w.length >= 4) {
+      if (w.endsWith('лась') || w.endsWith('ла')) {
         femaleScore += 2.8;
-        reasons.push(`1-е лицо ж.р. «я ${w}»`);
-      } else if (w.endsWith('л') || w.endsWith('лся')) {
+        reasons.push(`1-е лицо ж.р. «${w}»`);
+      } else if (w.endsWith('лся') || w.endsWith('л')) {
         maleScore += 2.6;
-        reasons.push(`1-е лицо м.р. «я ${w}»`);
+        reasons.push(`1-е лицо м.р. «${w}»`);
       }
     }
 
@@ -303,20 +312,12 @@ export function analyzeDialogueLine(params: {
 
   // 7. Ambiguous neutral / inner-monologue fallback
   if (femaleScore === 0 && maleScore === 0) {
-    if (isCharacterBubble && (emotion === 'intense' || frameKind === 'spiky')) {
-      return {
-        gender: 'male',
-        emotion,
-        confidence: 65,
-        reason: 'Эмоциональная реплика / всплеск',
-      };
-    }
     return {
       gender: 'neutral',
       emotion: isCharacterBubble ? emotion : 'narration',
       confidence: 70,
       reason: isCharacterBubble
-        ? 'Нейтральный голос / внутренний монолог'
+        ? 'Нет явных родовых маркеров — нейтральный голос'
         : 'Описание / заголовок (рассказчик)',
     };
   }

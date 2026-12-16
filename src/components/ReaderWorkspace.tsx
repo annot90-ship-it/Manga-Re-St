@@ -325,9 +325,46 @@ export const ReaderWorkspace: React.FC<ReaderWorkspaceProps> = ({
     new Map()
   );
   const readBlockKeysRef = useRef<Set<string>>(new Set());
+  const pageVersionsRef = useRef<Map<string, ComicPage>>(new Map());
   const liveLoopRunningRef = useRef(false);
   const liveWakeupRef = useRef<(() => void) | null>(null);
   const liveRecorderRef = useRef<LiveSessionRecorder | null>(null);
+
+  useEffect(() => {
+    const currentPages = new Map<string, ComicPage>();
+    for (const series of seriesList) {
+      for (const page of series.pages) currentPages.set(page.id, page);
+    }
+
+    const invalidatedPageIds: string[] = [];
+    for (const [pageId, previousPage] of pageVersionsRef.current) {
+      if (currentPages.get(pageId) !== previousPage) invalidatedPageIds.push(pageId);
+    }
+
+    for (const pageId of invalidatedPageIds) {
+      const cachePrefix = `${pageId}:`;
+      for (const key of ocrCacheRef.current.keys()) {
+        if (key.startsWith(cachePrefix)) ocrCacheRef.current.delete(key);
+      }
+      for (const key of scannedBandsRef.current.keys()) {
+        if (key.startsWith(cachePrefix)) scannedBandsRef.current.delete(key);
+      }
+      for (const key of ocrCacheOrderRef.current.keys()) {
+        if (key.startsWith(cachePrefix)) ocrCacheOrderRef.current.delete(key);
+      }
+      for (const key of bandInFlightRef.current.keys()) {
+        if (key.startsWith(cachePrefix)) bandInFlightRef.current.delete(key);
+      }
+      for (const key of readBlockKeysRef.current) {
+        if (key.startsWith(`${pageId}::`)) readBlockKeysRef.current.delete(key);
+      }
+    }
+
+    pageVersionsRef.current = currentPages;
+    if (invalidatedPageIds.length > 0) {
+      setReadMemoryCount(readBlockKeysRef.current.size);
+    }
+  }, [seriesList]);
 
   // Keep viewport width measured cleanly for crisp zoom scaling
   useEffect(() => {
@@ -444,7 +481,7 @@ export const ReaderWorkspace: React.FC<ReaderWorkspaceProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [activePage?.id, activePage?.bubbles, ocrLang, contrastPreview]);
+  }, [activePage?.id, activePage?.imageSrc, activePage?.bubbles, ocrLang, contrastPreview]);
 
   // Draw Magnifier lens canvas whenever cursor moves (works seamlessly across all tiles)
   useEffect(() => {
@@ -566,10 +603,10 @@ export const ReaderWorkspace: React.FC<ReaderWorkspaceProps> = ({
         }
 
         for (const missing of missingIntervals) {
-          if (activePageRef.current?.id !== page.id) break;
+          if (activePageRef.current !== page) break;
           let segCursor = missing.y0;
           while (segCursor < missing.y1 - 24) {
-            if (activePageRef.current?.id !== page.id) break;
+            if (activePageRef.current !== page) break;
 
             const safeTop =
               segCursor <= 40
@@ -672,7 +709,7 @@ export const ReaderWorkspace: React.FC<ReaderWorkspaceProps> = ({
             };
             touchOcrCacheKey(cacheKey);
             ocrCacheRef.current.set(cacheKey, mergedResult);
-            if (activePageRef.current?.id === page.id) {
+            if (activePageRef.current === page) {
               setOcrResult(mergedResult);
             }
 

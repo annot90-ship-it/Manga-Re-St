@@ -288,6 +288,7 @@ export function App() {
   const handleUploadFiles = (e: React.ChangeEvent<HTMLInputElement>) => {
     const files = e.target.files;
     if (!files || files.length === 0) return;
+    stopAllSpeech();
     const newPages: ComicPage[] = Array.from(files).map((file, idx) => ({
       id: `upload-${Date.now()}-${idx}`,
       title: file.name,
@@ -319,6 +320,7 @@ export function App() {
   };
 
   const handleDeleteSeries = (seriesId: string) => {
+    stopAllSpeech();
     const target = seriesList.find((s) => s.id === seriesId);
     if (target) {
       for (const p of target.pages) {
@@ -389,6 +391,7 @@ export function App() {
     blob: Blob;
     sourceUrl?: string;
   }) => {
+    stopAllSpeech();
     const imageSrc = URL.createObjectURL(params.blob);
     const id = `captured-series-${Date.now()}`;
     const series: ComicSeries = {

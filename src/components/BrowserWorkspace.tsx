@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
   ArrowLeft,
@@ -75,7 +75,7 @@ type BrowserSubMode = 'webpage' | 'images' | 'video' | 'bookmarks';
 interface BrowserWebviewElement extends HTMLElement {
   getWebContentsId(): number;
   getURL(): string;
-  loadURL(url: string): void;
+  loadURL(url: string): Promise<void>;
   reload(): void;
 }
 
@@ -86,7 +86,7 @@ interface SelectionRect {
   endY: number;
 }
 
-export const BrowserWorkspace: React.FC<BrowserWorkspaceProps> = ({
+const BrowserWorkspaceContent: React.FC<BrowserWorkspaceProps> = ({
   sidebarSlot,
   settings,
   voiceProfiles,
@@ -115,6 +115,7 @@ export const BrowserWorkspace: React.FC<BrowserWorkspaceProps> = ({
 
   const [isLoadingPage, setIsLoadingPage] = useState(false);
   const [webviewLoading, setWebviewLoading] = useState(true);
+  const [webviewReady, setWebviewReady] = useState(false);
   const [pageError, setPageError] = useState<string | null>(null);
   const [extractedImages, setExtractedImages] = useState<ExtractedImageItem[]>([]);
   const [extractedVideos, setExtractedVideos] = useState<ExtractedVideoItem[]>([]);
@@ -166,6 +167,44 @@ export const BrowserWorkspace: React.FC<BrowserWorkspaceProps> = ({
   const capturedPreviewUrlRef = useRef<string | null>(null);
   const localVideoUrlRef = useRef<string | null>(null);
   const screenStreamRef = useRef<MediaStream | null>(null);
+  const captureSessionRef = useRef(0);
+
+  const handleWebviewDomReady = useCallback(() => {
+    setWebviewReady(true);
+  }, []);
+
+  const attachWebviewRef = useCallback((element: HTMLElement | null) => {
+    const previous = webviewRef.current;
+    if (previous && previous !== element) {
+      previous.removeEventListener('dom-ready', handleWebviewDomReady);
+    }
+    if (!element) {
+      webviewRef.current = null;
+      return;
+    }
+    const view = element as BrowserWebviewElement;
+    webviewRef.current = view;
+    setWebviewReady(false);
+    view.addEventListener('dom-ready', handleWebviewDomReady);
+  }, [handleWebviewDomReady]);
+
+  const resetCapturedState = () => {
+    captureSessionRef.current += 1;
+    stopAllSpeech();
+    setOcrResult(null);
+    setSpeakingBlockId(null);
+    setSynthesizingBlockId(null);
+    setDownloadProgress(null);
+    setIsScanning(false);
+    setScanProgress(0);
+    setCapturedCanvas(null);
+    setCapturedBlob(null);
+    if (capturedPreviewUrlRef.current) {
+      URL.revokeObjectURL(capturedPreviewUrlRef.current);
+      capturedPreviewUrlRef.current = null;
+    }
+    setCapturedPreviewUrl(null);
+  };
 
   useEffect(() => {
     setOcrLang(settings.defaultOcrLang);
@@ -244,11 +283,10 @@ export const BrowserWorkspace: React.FC<BrowserWorkspaceProps> = ({
         ? trimmed
         : `https://${trimmed}`;
 
+    resetCapturedState();
     setUrlInput(normalized);
     setActiveUrl(normalized);
     setWebviewLoading(true);
-    const targetUrl = normalized === 'demo://manga' ? new URL('/api/browser/demo-manga', window.location.href).href : normalized;
-    webviewRef.current?.loadURL(targetUrl);
     setBookmarkEditorOpen(false);
     if (subMode !== 'webpage') setSubMode('webpage');
     if (pushHistory) {
@@ -360,6 +398,7 @@ export const BrowserWorkspace: React.FC<BrowserWorkspaceProps> = ({
     title: string;
     sourceUrl?: string;
   }) => {
+    const captureSessionId = captureSessionRef.current;
     const { blob, thumbnailDataUrl, title, sourceUrl } = params;
     setErrorMsg(null);
     setOcrResult(null);
@@ -374,6 +413,7 @@ export const BrowserWorkspace: React.FC<BrowserWorkspaceProps> = ({
     setCapturedTitle(title);
 
     const canvas = await loadImageToCanvas(blob);
+    if (captureSessionId !== captureSessionRef.current) return;
     setCapturedCanvas(canvas);
     setStatusMessage('Кадр манги захвачен. Готово к OCR и озвучиванию.');
 
@@ -426,6 +466,7 @@ export const BrowserWorkspace: React.FC<BrowserWorkspaceProps> = ({
     const onNavigate = (event: Event) => {
       const nextUrl = (event as Event & { url?: string }).url || '';
       if (!nextUrl.startsWith('http://') && !nextUrl.startsWith('https://')) return;
+      resetCapturedState();
       setActiveUrl(nextUrl);
       setUrlInput(nextUrl);
       const currentHistory = historyRef.current;
@@ -464,18 +505,34 @@ export const BrowserWorkspace: React.FC<BrowserWorkspaceProps> = ({
   }, [subMode]);
 
   useEffect(() => {
-    if (subMode !== 'webpage') return;
+    if (subMode !== 'webpage' || !webviewReady) return;
     const view = webviewRef.current;
-    if (!view) return;
-    const targetUrl = activeUrl === 'demo://manga' ? new URL('/api/browser/demo-manga', window.location.href).href : activeUrl;
-    if (view.getURL() !== targetUrl) view.loadURL(targetUrl);
-  }, [subMode]);
+    if (
+      !view ||
+      !webviewReady ||
+      typeof view.getURL !== 'function' ||
+      typeof view.loadURL !== 'function'
+    ) return;
+    const targetUrl = activeUrl === 'demo://manga'
+      ? new URL('/api/browser/demo-manga', window.location.href).href
+      : activeUrl;
+    try {
+      if (view.getURL() !== targetUrl) {
+        void view.loadURL(targetUrl).catch((err: unknown) => {
+          setPageError(err instanceof Error ? err.message : 'Не удалось открыть страницу.');
+        });
+      }
+    } catch (err: unknown) {
+      setPageError(err instanceof Error ? err.message : 'Встроенный браузер ещё не готов.');
+    }
+  }, [subMode, webviewReady, activeUrl]);
 
   const runOcrAndSpeak = async (
     canvasOverride?: HTMLCanvasElement,
     titleOverride?: string,
     speakAfter = true
   ) => {
+    const captureSessionId = captureSessionRef.current;
     const targetCanvas = canvasOverride || capturedCanvas;
     if (!targetCanvas) return;
 
@@ -498,10 +555,12 @@ export const BrowserWorkspace: React.FC<BrowserWorkspaceProps> = ({
         direction,
         mode: settings.pipelineMode,
         onProgress: (st, pct) => {
+          if (captureSessionId !== captureSessionRef.current) return;
           setStatusMessage(st);
           setScanProgress(pct);
         },
       });
+      if (captureSessionId !== captureSessionRef.current) return;
       setOcrResult(result);
       setIsScanning(false);
 
@@ -522,11 +581,20 @@ export const BrowserWorkspace: React.FC<BrowserWorkspaceProps> = ({
           rate: settings.speechRate,
           voiceProfiles,
           expressiveMode: settings.expressiveMode,
-          onSynthesizing: (id) => setSynthesizingBlockId(id),
-          onDownloadProgress: (info) => setDownloadProgress(info),
-          onBlockStart: (id) => setSpeakingBlockId(id),
-          onError: (msg) => setErrorMsg(msg),
+          onSynthesizing: (id) => {
+            if (captureSessionId === captureSessionRef.current) setSynthesizingBlockId(id);
+          },
+          onDownloadProgress: (info) => {
+            if (captureSessionId === captureSessionRef.current) setDownloadProgress(info);
+          },
+          onBlockStart: (id) => {
+            if (captureSessionId === captureSessionRef.current) setSpeakingBlockId(id);
+          },
+          onError: (msg) => {
+            if (captureSessionId === captureSessionRef.current) setErrorMsg(msg);
+          },
           onFinish: () => {
+            if (captureSessionId !== captureSessionRef.current) return;
             setSpeakingBlockId(null);
             setSynthesizingBlockId(null);
             setDownloadProgress(null);
@@ -534,6 +602,7 @@ export const BrowserWorkspace: React.FC<BrowserWorkspaceProps> = ({
         });
       }
     } catch (err: unknown) {
+      if (captureSessionId !== captureSessionRef.current) return;
       setIsScanning(false);
       setErrorMsg(err instanceof Error ? err.message : 'Ошибка OCR.');
     }
@@ -676,9 +745,20 @@ export const BrowserWorkspace: React.FC<BrowserWorkspaceProps> = ({
   }) => {
     try {
       const view = webviewRef.current;
-      if (!view || !window.mangaReader) throw new Error('Захват веб-страницы доступен в настольной сборке Electron.');
+      if (!view || !webviewReady || typeof view.getWebContentsId !== 'function') {
+        throw new Error('Дождитесь полной загрузки страницы во встроенном браузере.');
+      }
+      if (!window.mangaReader) {
+        throw new Error('Захват веб-страницы доступен в настольной сборке Electron.');
+      }
       setStatusMessage('Захват видимой области страницы...');
-      const dataUrl = await window.mangaReader.captureWebview(view.getWebContentsId());
+      let guestId: number;
+      try {
+        guestId = view.getWebContentsId();
+      } catch (err: unknown) {
+        throw new Error(err instanceof Error ? err.message : 'Встроенный браузер ещё не готов.');
+      }
+      const dataUrl = await window.mangaReader.captureWebview(guestId);
       const title = `${pageTitle || activeUrl} · видимая область`;
       if (crop) {
         const result = await captureImageElementToPngBlob(dataUrl, crop);
@@ -1055,8 +1135,15 @@ export const BrowserWorkspace: React.FC<BrowserWorkspaceProps> = ({
             <button
               type="button"
               onClick={() => {
+                const view = webviewRef.current;
                 setWebviewLoading(true);
-                webviewRef.current?.reload();
+                if (view && webviewReady && typeof view.reload === 'function') {
+                  try {
+                    view.reload();
+                  } catch (err: unknown) {
+                    setPageError(err instanceof Error ? err.message : 'Не удалось обновить страницу.');
+                  }
+                }
                 void fetchExtractedAssets(activeUrl);
               }}
               aria-label="Обновить страницу"
@@ -1214,8 +1301,9 @@ export const BrowserWorkspace: React.FC<BrowserWorkspaceProps> = ({
             </div>
           )}
           {React.createElement('webview' as any, {
-            ref: (element: HTMLElement | null) => { webviewRef.current = element as BrowserWebviewElement | null; },
-            src: '/api/browser/demo-manga',
+            ref: attachWebviewRef,
+            src: activeUrl === 'demo://manga' ? '/api/browser/demo-manga' : activeUrl,
+            useragent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/160.0.8195.19 Safari/537.36',
             partition: 'persist:mangareader',
             title: pageTitle,
             className: 'h-[660px] w-full bg-[#121318]',
@@ -1748,3 +1836,43 @@ export const BrowserWorkspace: React.FC<BrowserWorkspaceProps> = ({
     </div>
   );
 };
+
+
+class BrowserWorkspaceErrorBoundary extends React.Component<
+  { children: React.ReactNode },
+  { hasError: boolean }
+> {
+  state = { hasError: false };
+
+  static getDerivedStateFromError(): { hasError: boolean } {
+    return { hasError: true };
+  }
+
+  private handleReload = () => {
+    this.setState({ hasError: false });
+  };
+
+  render() {
+    if (this.state.hasError) {
+      return (
+        <div className="rounded-xl border border-[#E5E0D8] bg-[#FAF8F5] p-6 text-[#181615] dark:border-[#23262F] dark:bg-[#15171E] dark:text-[#F2EFE9]">
+          <p className="text-sm font-semibold">Браузерный режим столкнулся с ошибкой.</p>
+          <button
+            type="button"
+            onClick={this.handleReload}
+            className="mt-3 rounded-lg bg-[#D9381E] px-4 py-2 text-xs font-semibold text-white"
+          >
+            Перезагрузить браузерный режим
+          </button>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
+
+export const BrowserWorkspace: React.FC<BrowserWorkspaceProps> = (props) => (
+  <BrowserWorkspaceErrorBoundary>
+    <BrowserWorkspaceContent {...props} />
+  </BrowserWorkspaceErrorBoundary>
+);

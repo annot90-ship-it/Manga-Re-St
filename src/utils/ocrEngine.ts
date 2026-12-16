@@ -196,8 +196,22 @@ function isValidComicText(text: string): boolean {
   return true;
 }
 
+function rejoinSpacedCharacters(text: string): string {
+  const standaloneWords = new Set(['я', 'и', 'а', 'в', 'к', 'с', 'о', 'у']);
+  return text.replace(
+    /(?<!\p{L})(?:\p{L}\s+){2,}\p{L}(?!\p{L})/gu,
+    (sequence) => {
+      const letters = sequence.match(/\p{L}/gu) ?? [];
+      if (letters.every((letter) => standaloneWords.has(letter.toLowerCase()))) {
+        return sequence;
+      }
+      return letters.join('');
+    }
+  );
+}
+
 function cleanLine(raw: string, mode: PipelineMode): string {
-  let s = raw.replace(/\s+/g, ' ').trim();
+  let s = rejoinSpacedCharacters(raw.replace(/\s+/g, ' ').trim());
   if (mode === 'legacy') {
     s = s.replace(/[|_~*=/\\^]/g, '');
     s = s.replace(/\.{2,}/g, '.').replace(/!{2,}/g, '!');
@@ -1252,6 +1266,8 @@ export async function runComicOcr(params: {
                 srcH
               );
 
+              // Cropped speech bubbles and title/header regions use single-block recognition.
+              await worker.setParameters({ tessedit_pageseg_mode: PSM.SINGLE_BLOCK });
               const roiRes = await Promise.race([
                 worker.recognize(prepared.canvas, {}, { blocks: true }),
                 timeoutPromise(12000),
