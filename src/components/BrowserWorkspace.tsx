@@ -238,6 +238,15 @@ export const BrowserWorkspace: React.FC<BrowserWorkspaceProps> = ({
     void fetchExtractedAssets(activeUrl);
   }, []);
 
+  // Ensure loading indicator never remains stuck if an external stylesheet or font stalls iframe load
+  useEffect(() => {
+    if (!iframeLoading) return;
+    const timer = window.setTimeout(() => {
+      setIframeLoading(false);
+    }, 4500);
+    return () => window.clearTimeout(timer);
+  }, [iframeLoading, activeUrl, reloadNonce]);
+
   const persistBookmarks = (next: BrowserBookmark[]) => {
     setBookmarks(next);
     saveBookmarks(next);
@@ -892,7 +901,7 @@ export const BrowserWorkspace: React.FC<BrowserWorkspaceProps> = ({
             : downloadProgress
               ? `Подготовка встроенного голоса ${downloadProgress.voiceId} (локально): ${downloadProgress.percent}%`
               : synthesizingBlockId !== null
-                ? 'Синтез речи (Silero / Piper)...'
+                ? 'Синтез речи (Piper VITS)...'
                 : statusMessage}
         </div>
 

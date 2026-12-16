@@ -155,14 +155,20 @@ function extractImagesFromHtmlScripts(
   seenImages: Set<string>,
   images: { url: string; proxiedUrl: string; alt: string }[]
 ): void {
-  const urlRx = /https?:\/\/[^"'\s<>\\)]+\.(?:jpg|jpeg|png|webp|avif)(?:\?[^"'\s<>\\)]*)?/gi;
+  const urlRx = /(?:https?:)?\/\/[^"'\s<>\\)]+\.(?:jpg|jpeg|png|webp|avif)(?:\?[^"'\s<>\\)]*)?/gi;
   $('script').each((_, el) => {
     const content = $(el).html() || '';
-    if (!content || content.length > 450_000) return;
+    if (!content || content.length > 800_000) return;
     const matches = content.match(urlRx);
     if (!matches) return;
     for (const rawMatch of matches) {
-      const cleaned = rawMatch.replace(/\\u002F/gi, '/').replace(/\\/g, '');
+      let cleaned = rawMatch
+        .replace(/\\u002F/gi, '/')
+        .replace(/\\\//g, '/')
+        .replace(/\\/g, '');
+      if (cleaned.startsWith('//')) {
+        cleaned = `https:${cleaned}`;
+      }
       const lower = cleaned.toLowerCase();
       if (
         lower.includes('favicon') ||
@@ -813,6 +819,7 @@ async function startServer() {
     try {
       const response = await fetch(parsed.href, {
         redirect: 'follow',
+        signal: AbortSignal.timeout(15000),
         headers: {
           'User-Agent': BROWSER_USER_AGENT,
           Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
@@ -846,20 +853,51 @@ async function startServer() {
       const seenScriptImgs = new Set<string>();
       extractImagesFromHtmlScripts($, finalUrl, seenScriptImgs, scriptImages);
 
-      // Strip CSP / frame-blocking meta tags and scripts before sanitizing DOM
+      // Harvest real lazy images tucked inside <noscript> tags before stripping <noscript> warnings
+      $('noscript').each((_, nsEl) => {
+        const innerHtml = $(nsEl).html() || '';
+        if (!innerHtml || !/<img/i.test(innerHtml)) return;
+        const $ns = cheerio.load(innerHtml);
+        $ns('img').each((__, imgEl) => {
+          const rawSrc =
+            $ns(imgEl).attr('data-src') ||
+            $ns(imgEl).attr('data-original') ||
+            $ns(imgEl).attr('src') ||
+            '';
+          const trimmed = rawSrc.trim();
+          if (!trimmed || trimmed.startsWith('data:image/svg')) return;
+          const lower = trimmed.toLowerCase();
+          if (lower.includes('favicon') || lower.includes('sprite') || lower.includes('logo')) return;
+          const proxied = toProxiedAssetUrl(trimmed, finalUrl, finalUrl);
+          if (!proxied) return;
+          try {
+            const abs = new URL(trimmed, finalUrl).href;
+            if (!seenScriptImgs.has(abs)) {
+              seenScriptImgs.add(abs);
+              scriptImages.push({
+                url: abs,
+                proxiedUrl: proxied,
+                alt: ($ns(imgEl).attr('alt') || `Кадр ${scriptImages.length + 1}`).trim(),
+              });
+            }
+          } catch {
+            // ignore malformed url
+          }
+          $(nsEl).before($ns(imgEl).clone());
+        });
+      });
+
+      // Strip CSP / frame-blocking meta tags, <noscript> JS-disabled notices, and scripts
       $('meta[http-equiv="Content-Security-Policy"]').remove();
       $('meta[http-equiv="X-Frame-Options"]').remove();
-      $('noscript').each((_, el) => {
-        const inner = $(el).html() || '';
-        $(el).replaceWith(inner);
-      });
+      $('noscript').remove();
       $('script').remove();
 
-      // Inject <base> + force lazy images/containers visible so no white preloader covers page
+      // Inject <base> + force lazy images/containers visible so no preloader or JS-banner covers page
       if ($('head').length > 0) {
         $('head').prepend(`<base href="${escapeHtmlText(finalUrl)}">`);
         $('head').append(
-          `<style>.preloader,#preloader,[class*="preloader"],[id*="preloader"]{display:none!important;}img{opacity:1!important;visibility:visible!important;}body{min-height:100vh!important;}</style>`
+          `<style>.preloader,#preloader,[class*="preloader"],[id*="preloader"],.no-js,.js-required{display:none!important;}img{opacity:1!important;visibility:visible!important;}body{min-height:100vh!important;}</style>`
         );
       }
 
@@ -919,14 +957,15 @@ async function startServer() {
         }
       });
 
-      // Detect empty SPA shells / Cloudflare challenges that would render as a blank white screen
+      // Detect empty SPA shells / JS-disabled screens / Cloudflare challenges that render blank or blocked
       const bodyText = $('body').text().replace(/\s+/g, ' ').trim();
       const visibleImgCount = $('body img').length;
       const isCloudflare =
-        /just a moment|checking your browser|enable javascript and cookies|cf-browser-verification/i.test(
+        /just a moment|checking your browser|enable javascript|javascript is disabled|cf-browser-verification|ddos-guard|отключ[её]н\s+javascript|включите\s+javascript|требуется\s+javascript/i.test(
           `${docTitle} ${bodyText}`
         );
-      const isEmptySpaShell = visibleImgCount === 0 && bodyText.length < 140;
+      const isEmptySpaShell =
+        visibleImgCount === 0 && (bodyText.length < 360 || scriptImages.length > 0);
 
       if (isCloudflare || isEmptySpaShell) {
         const cardsHtml = scriptImages

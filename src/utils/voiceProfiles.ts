@@ -29,14 +29,14 @@ export type VoiceProfilesMap = Record<SpeakerGender, VoiceRoleProfile>;
 
 export const DEFAULT_VOICE_PROFILES: VoiceProfilesMap = {
   female: {
-    source: 'silero-xenia',
-    speed: 1.02,
-    pitch: 1.04,
-    bassDb: 1.0,
-    airDb: 1.2,
+    source: 'ru_RU-irina-medium',
+    speed: 1.01,
+    pitch: 1.05,
+    bassDb: 0.8,
+    airDb: 1.4,
     expressiveness: 0.74,
-    pauseMs: 180,
-    roomMixPct: 6,
+    pauseMs: 170,
+    roomMixPct: 5,
   },
   male: {
     source: 'ru_RU-dmitri-medium',
@@ -45,8 +45,8 @@ export const DEFAULT_VOICE_PROFILES: VoiceProfilesMap = {
     bassDb: 2.2,
     airDb: 0.6,
     expressiveness: 0.72,
-    pauseMs: 185,
-    roomMixPct: 7,
+    pauseMs: 180,
+    roomMixPct: 6,
   },
   neutral: {
     source: 'ru_RU-ruslan-medium',
@@ -55,7 +55,7 @@ export const DEFAULT_VOICE_PROFILES: VoiceProfilesMap = {
     bassDb: 3.8,
     airDb: -1.5,
     expressiveness: 0.68,
-    pauseMs: 300,
+    pauseMs: 280,
     roomMixPct: 8,
   },
 };
@@ -71,33 +71,33 @@ export const VOICE_ROLE_META: VoiceRoleMetaInfo[] = [
   {
     gender: 'female',
     title: 'Женский голос',
-    subtitle: 'Ксения (Silero v5) · молодой женский тембр',
+    subtitle: 'Ирина (Piper VITS) · единый встроенный женский тембр',
     sampleText: 'Ты опоздал на пятнадцать минут! Я уже подумала, что ты не придёшь.',
   },
   {
     gender: 'male',
     title: 'Мужской голос',
-    subtitle: 'Дмитрий (Piper) · персонажи средних лет и бойцы',
+    subtitle: 'Дмитрий (Piper VITS) · персонажи средних лет и бойцы',
     sampleText: 'Дорогу перекрыли у самой башни... Пришлось прорываться через нижний квартал!',
   },
   {
     gender: 'neutral',
     title: 'Старец-рассказчик',
-    subtitle: 'Руслан (Piper) · повествование от автора и прологи',
+    subtitle: 'Руслан (Piper VITS) · заголовки, рамки автора и прологи',
     sampleText:
       'Глава четырнадцатая. За пять минут до заката над древним городом сгустились сумерки.',
   },
 ];
 
 export const VOICE_SOURCE_OPTIONS: { value: VoiceSourceId; label: string }[] = [
-  { value: 'silero-xenia', label: 'Ксения · Silero v5 (молодой женский, офлайн)' },
-  { value: 'ru_RU-irina-medium', label: 'Ирина · Piper VITS (женский, офлайн)' },
-  { value: 'ru_RU-dmitri-medium', label: 'Дмитрий · Piper VITS (мужской, офлайн)' },
-  { value: 'ru_RU-ruslan-medium', label: 'Руслан · Piper VITS (старец, офлайн)' },
+  { value: 'ru_RU-irina-medium', label: 'Ирина · Piper VITS (женский, быстрый единый движок)' },
+  { value: 'ru_RU-dmitri-medium', label: 'Дмитрий · Piper VITS (мужской, быстрый единый движок)' },
+  { value: 'ru_RU-ruslan-medium', label: 'Руслан · Piper VITS (рассказчик, быстрый единый движок)' },
+  { value: 'silero-xenia', label: 'Ксения · Silero v5 (отдельный движок 97 МБ)' },
 ];
 
-const STORAGE_KEY = 'mangareader_voice_profiles_v2';
-const LEGACY_STORAGE_KEY = 'mangareader_voice_profiles_v1';
+const STORAGE_KEY = 'mangareader_voice_profiles_v3';
+const LEGACY_STORAGE_KEYS = ['mangareader_voice_profiles_v2', 'mangareader_voice_profiles_v1'];
 
 function clamp(val: number, min: number, max: number, fallback: number): number {
   return Number.isFinite(val) ? Math.max(min, Math.min(max, val)) : fallback;
@@ -144,22 +144,38 @@ export function loadVoiceProfiles(): VoiceProfilesMap {
     };
   }
   try {
-    const rawStr =
-      window.localStorage.getItem(STORAGE_KEY) ||
-      window.localStorage.getItem(LEGACY_STORAGE_KEY);
-    if (!rawStr) {
+    const v3Str = window.localStorage.getItem(STORAGE_KEY);
+    if (v3Str) {
+      const parsed = JSON.parse(v3Str) as Partial<VoiceProfilesMap>;
+      return {
+        female: sanitizeRoleProfile(parsed.female, DEFAULT_VOICE_PROFILES.female),
+        male: sanitizeRoleProfile(parsed.male, DEFAULT_VOICE_PROFILES.male),
+        neutral: sanitizeRoleProfile(parsed.neutral, DEFAULT_VOICE_PROFILES.neutral),
+      };
+    }
+
+    const legacyStr =
+      window.localStorage.getItem(LEGACY_STORAGE_KEYS[0]) ||
+      window.localStorage.getItem(LEGACY_STORAGE_KEYS[1]);
+    if (!legacyStr) {
       return {
         female: { ...DEFAULT_VOICE_PROFILES.female },
         male: { ...DEFAULT_VOICE_PROFILES.male },
         neutral: { ...DEFAULT_VOICE_PROFILES.neutral },
       };
     }
-    const parsed = JSON.parse(rawStr) as Partial<VoiceProfilesMap>;
+    const parsed = JSON.parse(legacyStr) as Partial<VoiceProfilesMap>;
+    // Migrate v1/v2 users off heavy silero-xenia default onto unified fast Piper VITS Irina
+    const migratedFemale = sanitizeRoleProfile(parsed.female, DEFAULT_VOICE_PROFILES.female);
+    if (migratedFemale.source === 'silero-xenia') {
+      migratedFemale.source = 'ru_RU-irina-medium';
+    }
     const migrated: VoiceProfilesMap = {
-      female: sanitizeRoleProfile(parsed.female, DEFAULT_VOICE_PROFILES.female),
+      female: migratedFemale,
       male: sanitizeRoleProfile(parsed.male, DEFAULT_VOICE_PROFILES.male),
       neutral: sanitizeRoleProfile(parsed.neutral, DEFAULT_VOICE_PROFILES.neutral),
     };
+    window.localStorage.setItem(STORAGE_KEY, JSON.stringify(migrated));
     return migrated;
   } catch {
     return {

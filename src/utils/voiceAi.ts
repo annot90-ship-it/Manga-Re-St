@@ -2,6 +2,12 @@ import type { PipelineMode } from '../types/manga';
 
 export type SpeakerGender = 'female' | 'male' | 'neutral';
 export type EmotionTone = 'calm' | 'intense' | 'question' | 'suspense' | 'narration';
+export type BubbleFrameKind =
+  | 'speech'
+  | 'spiky'
+  | 'rect_box'
+  | 'dark_box'
+  | 'title_banner';
 
 export interface VoiceAnalysis {
   gender: SpeakerGender;
@@ -38,14 +44,14 @@ const LEGACY_MALE = new Set([
   'был',
 ]);
 
-// Trained weighted lexical & morphological patterns for Russian comic speech
+// Strong 1st/2nd-person & character lexical markers for Russian comic dialogue
 const FEMALE_STRONG = [
   'сказала', 'подумала', 'сделала', 'ответила', 'спросила', 'улыбнулась',
   'посмотрела', 'решила', 'прошептала', 'крикнула', 'была', 'думала',
   'знала', 'хотела', 'устала', 'ждала', 'могла', 'смогла', 'поняла',
   'увидела', 'забыла', 'осталась', 'пришла', 'ушла', 'боялась', 'надеялась',
   'готова', 'уверена', 'рада', 'должна', 'согласна', 'виновата', 'жива',
-  'сама', 'одна', 'девочка', 'девушка', 'сестра', 'подруга', 'госпожа',
+  'сама', 'одна', 'девочка', 'девушка', 'подруга', 'госпожа',
 ];
 
 const MALE_STRONG = [
@@ -54,8 +60,8 @@ const MALE_STRONG = [
   'знал', 'хотел', 'устал', 'ждал', 'мог', 'смог', 'понял',
   'увидел', 'забыл', 'остался', 'пришёл', 'пришел', 'ушёл', 'ушел',
   'опоздал', 'проиграл', 'оставил', 'готов', 'уверен', 'рад', 'должен',
-  'согласен', 'виноват', 'жив', 'сам', 'один', 'парень', 'брат', 'мастер',
-  'наставник', 'старейшина', 'господин', 'клинок', 'фланг', 'удар',
+  'согласен', 'виноват', 'жив', 'сам', 'один', 'парень', 'наставник',
+  'старейшина', 'господин', 'клинок', 'фланг',
 ];
 
 const FEMALE_NAMES = [
@@ -68,10 +74,24 @@ const MALE_NAMES = [
   'иван', 'алексей', 'дмитрий', 'артём', 'максим',
 ];
 
+const HEADER_START_RE =
+  /^(глава|пролог|эпилог|том|часть|акт|сцена|интерлюдия|экстра|бонус|конец|продолжение|день|ночь|утро|вечер|спустя|позже|тем временем|в это время|между тем|ранее|накануне|локация|место|система|уведомление|после пролога|предисловие|финал)\b/i;
+
+const TIME_MARKER_RE =
+  /^(\d{1,2}:\d{2}\b|\d+\s+(?:лет|года|год|месяц(?:а|ев)?|недел[яиь]|дн(?:ей|я)|день|час(?:а|ов)?|минут(?:ы)?|секунд(?:ы)?)\s+(?:спустя|назад|позже|ранее|до)\b|#?\d+\s*[-–.]\s*)/i;
+
 const NARRATION_CUES = [
-  'сектор', 'глава', 'год', 'минут назад', 'тем временем', 'пик ',
-  'однажды', 'в тот день', 'позже', 'до отключения', 'раз в сто лет',
+  'сектор', 'глава', 'пролог', 'эпилог', 'спустя', 'назад', 'тем временем',
+  'в тот день', 'однажды', 'в это время', 'до отключения', 'раз в сто лет',
+  'после пролога', 'уведомление', 'системное сообщение', 'продолжение следует',
+  'конец главы', 'часть ', 'том ',
 ];
+
+const FIRST_SECOND_PERSON_RE =
+  /(^|\s)(я|мне|меня|мной|мною|мой|моя|моё|мое|мои|мы|нам|нас|наш|наша|ты|тебе|тебя|тобой|тобою|твой|твоя|вы|вам|вас|ваш|ваша|привет|эй|слушай|постой|прости|извини|спасибо|пожалуйста|помоги|стой|убирайся|молчи|скажи|ответь|смотри|подожди)(?=\s|$|[.,!?;:])/i;
+
+const THIRD_PERSON_PROSE_RE =
+  /(^|\s)(он|она|они|его|её|их|история|легенда|прошло|прошёл|прошла|наступила|наступил|случилось|казалось|находился|находилась|жил|жила|существовал|существовала|оставался|оставалась)(?=\s|$|[.,!?;:])/i;
 
 const SUSPENSE_WORDS = [
   'тихо', 'шёпот', 'шепот', 'тёмн', 'темн', 'туман', 'тень', 'дрожит',
@@ -83,12 +103,16 @@ const INTENSE_WORDS = [
   'сейчас', 'немедленно', 'атакует', 'удар', 'прорвём', 'берегись',
 ];
 
-function detectEmotion(text: string, isNarrationBox: boolean): EmotionTone {
+function detectEmotion(text: string, isNarration: boolean): EmotionTone {
   const lower = text.toLowerCase();
-  if (isNarrationBox && !text.includes('!')) {
+  if (isNarration && !text.includes('!')) {
     return 'narration';
   }
-  if (/^\d{1,2}:\d{2}/.test(text.trim()) || NARRATION_CUES.some((c) => lower.includes(c))) {
+  if (
+    HEADER_START_RE.test(text.trim()) ||
+    TIME_MARKER_RE.test(text.trim()) ||
+    NARRATION_CUES.some((c) => lower.includes(c))
+  ) {
     return 'narration';
   }
   if (text.includes('!') || INTENSE_WORDS.some((w) => lower.includes(w))) {
@@ -109,11 +133,23 @@ export function analyzeDialogueLine(params: {
   speakerName?: string;
   previousGender?: SpeakerGender;
   isNarrationBox?: boolean;
+  frameKind?: BubbleFrameKind;
+  isHeaderCandidate?: boolean;
 }): VoiceAnalysis {
-  const { text, mode, speakerName, previousGender, isNarrationBox = false } = params;
+  const {
+    text,
+    mode,
+    speakerName,
+    previousGender,
+    isNarrationBox = false,
+    frameKind = 'speech',
+    isHeaderCandidate = false,
+  } = params;
+
+  const trimmed = text.trim();
   const cleanLower = text
     .toLowerCase()
-    .replace(/[.,!?:;"'()«»…—-]/g, ' ')
+    .replace(/[.,!?:;"'()«»…—–-]/g, ' ')
     .trim();
   const words = cleanLower.split(/\s+/).filter(Boolean);
 
@@ -129,23 +165,106 @@ export function analyzeDialogueLine(params: {
     };
   }
 
-  const emotion = detectEmotion(text, isNarrationBox);
+  const isExplicitNarrationFrame =
+    isNarrationBox ||
+    frameKind === 'rect_box' ||
+    frameKind === 'dark_box' ||
+    frameKind === 'title_banner' ||
+    isHeaderCandidate;
+
+  const emotion = detectEmotion(text, isExplicitNarrationFrame);
+  const hasPersonalSpeech =
+    FIRST_SECOND_PERSON_RE.test(cleanLower) || /[«"„]/.test(trimmed);
+  const hasThirdPersonProse = THIRD_PERSON_PROSE_RE.test(cleanLower);
+
+  // 1. Explicit speaker name clue if annotated
+  if (speakerName) {
+    const sLower = speakerName.toLowerCase();
+    if (sLower.includes('рассказчик') || sLower.includes('автор') || sLower.includes('система')) {
+      return {
+        gender: 'neutral',
+        emotion: 'narration',
+        confidence: 95,
+        reason: 'Авторский текст / рассказчик',
+      };
+    }
+    if (FEMALE_NAMES.some((n) => sLower.includes(n))) {
+      return {
+        gender: 'female',
+        emotion,
+        confidence: 94,
+        reason: `персонаж ${speakerName}`,
+      };
+    }
+    if (MALE_NAMES.some((n) => sLower.includes(n))) {
+      return {
+        gender: 'male',
+        emotion,
+        confidence: 94,
+        reason: `персонаж ${speakerName}`,
+      };
+    }
+  }
+
+  // 2. Chapter titles, prologues, timestamps, system captions -> ALWAYS Narrator
+  if (
+    HEADER_START_RE.test(trimmed) ||
+    TIME_MARKER_RE.test(trimmed) ||
+    NARRATION_CUES.some((c) => cleanLower.includes(c))
+  ) {
+    return {
+      gender: 'neutral',
+      emotion: 'narration',
+      confidence: 95,
+      reason: 'Заголовок / временная метка (рассказчик)',
+    };
+  }
+
+  // 3. Explicit header banners, dark boxes & rectangular caption frames -> Narrator unless direct 1st-person quote
+  const hasExplicitYaSelf = /\bя\b/i.test(cleanLower);
+  if (isExplicitNarrationFrame && !(hasExplicitYaSelf && /[«"!]/.test(trimmed))) {
+    const frameReason =
+      frameKind === 'dark_box'
+        ? 'Тёмная плашка повествования (рассказчик)'
+        : frameKind === 'rect_box'
+          ? 'Прямоугольная рамка автора (рассказчик)'
+          : frameKind === 'title_banner' || isHeaderCandidate
+            ? 'Заголовок / подпись сцены (рассказчик)'
+            : 'Авторская вставка / рассказчик';
+    return {
+      gender: 'neutral',
+      emotion: 'narration',
+      confidence: 92,
+      reason: frameReason,
+    };
+  }
+
+  // 4. Narrative 3rd-person prose without 1st/2nd person dialogue markers -> Narrator
+  if (!hasPersonalSpeech && hasThirdPersonProse && !trimmed.includes('?')) {
+    return {
+      gender: 'neutral',
+      emotion: 'narration',
+      confidence: 86,
+      reason: 'Повествование от 3-го лица (рассказчик)',
+    };
+  }
+
+  // 5. Morphological & 1st/2nd person verb/adjective cues for character speech
   let femaleScore = 0;
   let maleScore = 0;
   const reasons: string[] = [];
 
-  // 1. Morphological & 1st/2nd person verb/adjective cues
   for (let i = 0; i < words.length; i++) {
     const w = words[i];
     const prev = i > 0 ? words[i - 1] : '';
 
     if (FEMALE_STRONG.includes(w)) {
-      const weight = prev === 'я' ? 3.0 : prev === 'ты' ? 1.2 : 2.2;
+      const weight = prev === 'я' ? 3.5 : prev === 'ты' ? 1.0 : 2.1;
       femaleScore += weight;
       reasons.push(`маркер «${w}»`);
     }
     if (MALE_STRONG.includes(w)) {
-      const weight = prev === 'я' ? 3.0 : prev === 'ты' ? 1.0 : 2.0;
+      const weight = prev === 'я' ? 3.5 : prev === 'ты' ? 1.0 : 2.0;
       maleScore += weight;
       reasons.push(`маркер «${w}»`);
     }
@@ -153,10 +272,10 @@ export function analyzeDialogueLine(params: {
     // Morphological heuristic: "я <verb>ла" vs "я <verb>л"
     if (prev === 'я' && w.length >= 4) {
       if (w.endsWith('ла') || w.endsWith('лась')) {
-        femaleScore += 2.6;
+        femaleScore += 2.8;
         reasons.push(`1-е лицо ж.р. «я ${w}»`);
       } else if (w.endsWith('л') || w.endsWith('лся')) {
-        maleScore += 2.4;
+        maleScore += 2.6;
         reasons.push(`1-е лицо м.р. «я ${w}»`);
       }
     }
@@ -170,59 +289,36 @@ export function analyzeDialogueLine(params: {
     }
   }
 
-  // 2. Speaker name clue if present
-  if (speakerName) {
-    const sLower = speakerName.toLowerCase();
-    if (FEMALE_NAMES.some((n) => sLower.includes(n))) {
-      femaleScore += 3.2;
-      reasons.push(`персонаж ${speakerName}`);
-    } else if (MALE_NAMES.some((n) => sLower.includes(n))) {
-      maleScore += 3.2;
-      reasons.push(`персонаж ${speakerName}`);
-    } else if (sLower.includes('рассказчик')) {
-      return {
-        gender: 'neutral',
-        emotion: 'narration',
-        confidence: 92,
-        reason: 'Авторский текст / рассказчик',
-      };
-    }
-  }
-
-  // 3. Explicit narration box without personal dialogue
-  if (emotion === 'narration' && femaleScore === 0 && maleScore === 0) {
-    return {
-      gender: 'neutral',
-      emotion: 'narration',
-      confidence: 88,
-      reason: 'Авторская вставка / описание сцены',
-    };
-  }
-
-  // 4. Dialogue turn-taking alternation when single line is ambiguous
-  if (Math.abs(femaleScore - maleScore) < 0.5) {
+  // 6. Dialogue turn-taking alternation only inside real speech/spiky bubbles
+  const isCharacterBubble = frameKind === 'speech' || frameKind === 'spiky';
+  if (isCharacterBubble && Math.abs(femaleScore - maleScore) < 0.5) {
     if (previousGender === 'female') {
-      maleScore += 1.4;
+      maleScore += 1.2;
       reasons.push('смена реплики диалога (после ж.р.)');
     } else if (previousGender === 'male') {
-      femaleScore += 1.4;
+      femaleScore += 1.2;
       reasons.push('смена реплики диалога (после м.р.)');
     }
   }
 
-  // 5. Fallback for short aggressive/assertive comic exclamations
+  // 7. Ambiguous neutral / inner-monologue fallback
   if (femaleScore === 0 && maleScore === 0) {
-    if (emotion === 'intense') {
-      maleScore += 0.8;
-      reasons.push('командная интонация');
-    } else {
+    if (isCharacterBubble && (emotion === 'intense' || frameKind === 'spiky')) {
       return {
-        gender: 'neutral',
+        gender: 'male',
         emotion,
-        confidence: 62,
-        reason: 'Нейтральная реплика (контекст не выражен)',
+        confidence: 65,
+        reason: 'Эмоциональная реплика / всплеск',
       };
     }
+    return {
+      gender: 'neutral',
+      emotion: isCharacterBubble ? emotion : 'narration',
+      confidence: 70,
+      reason: isCharacterBubble
+        ? 'Нейтральный голос / внутренний монолог'
+        : 'Описание / заголовок (рассказчик)',
+    };
   }
 
   const gender: SpeakerGender =

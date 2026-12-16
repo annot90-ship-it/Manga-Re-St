@@ -142,6 +142,10 @@ export function App() {
   }, []);
 
   // Preload all active neural voices + OCR worker right at startup
+  const voiceSourcesSignature = `${voiceProfiles.female.source}|${voiceProfiles.male.source}|${voiceProfiles.neutral.source}`;
+  const voiceProfilesRef = useRef(voiceProfiles);
+  voiceProfilesRef.current = voiceProfiles;
+
   useEffect(() => {
     let cancelled = false;
     const runWarmup = async () => {
@@ -149,7 +153,7 @@ export function App() {
         await Promise.all([
           warmUpOcrWorker(settings.defaultOcrLang).catch(() => {}),
           warmUpAllVoices({
-            voiceProfiles,
+            voiceProfiles: voiceProfilesRef.current,
             onProgress: (label, percent) => {
               if (!cancelled) {
                 setWarmupStatus({
@@ -178,12 +182,12 @@ export function App() {
         }
       }
     };
-    const timer = window.setTimeout(() => void runWarmup(), 120);
+    const timer = window.setTimeout(() => void runWarmup(), 80);
     return () => {
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [settings.defaultOcrLang, voiceProfiles]);
+  }, [settings.defaultOcrLang, voiceSourcesSignature]);
 
   const handleUpdateSettings = (next: AppSettings) => {
     setSettings(next);

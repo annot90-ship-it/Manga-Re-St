@@ -91,6 +91,11 @@ interface PhonemizerFactory {
     print: (line: string) => void;
     printErr: (line: string) => void;
     locateFile: (file: string) => string;
+    instantiateWasm?: (
+      imports: WebAssembly.Imports,
+      successCallback: (instance: WebAssembly.Instance) => void
+    ) => Record<string, unknown>;
+    getPreloadedPackage?: (name: string, size: number) => ArrayBuffer | null;
   }): Promise<PhonemizerModule>;
 }
 
@@ -103,8 +108,12 @@ export interface PiperProgressInfo {
 
 let ortInstance: OrtModule | null = null;
 let phonemizerFactory: PhonemizerFactory | null = null;
+let phonemizerAssetsPromise: Promise<{
+  wasmModule: WebAssembly.Module;
+  dataBuffer: ArrayBuffer;
+}> | null = null;
 
-// Low-RAM session LRU cache: keep max 1 or 2 sessions in WASM memory
+// Low-RAM session LRU cache: keep max 1 or 4 sessions in WASM memory
 const sessionCache = new Map<PiperVoiceId, OrtSession>();
 const configCache = new Map<PiperVoiceId, PiperModelConfig>();
 const inFlightSyntheses = new Map<string, Promise<ArrayBuffer>>();
@@ -133,7 +142,7 @@ export function resolvePiperVoiceForText(
   gender: SpeakerGender,
   lang: OcrLanguage
 ): PiperVoiceId | null {
-  // Always use Russian Piper neural models for male/neutral when text contains Cyrillic
+  // Always use Russian Piper neural models when text contains Cyrillic
   if (/[а-яёА-ЯЁ]/.test(text) || lang === 'rus') {
     return RUSSIAN_PIPER_VOICES[gender]?.id ?? null;
   }
@@ -146,7 +155,7 @@ export function resolvePiperVoiceForText(
     return 'zh_CN-huayan-x_low';
   }
 
-  // Korean / Japanese without Cyrillic -> fall back to browser Web Speech API
+  // Korean / Japanese without Cyrillic -> fall back
   return null;
 }
 
@@ -170,6 +179,33 @@ async function getPhonemizerFactory(): Promise<PhonemizerFactory> {
   )) as PhonemizerFactory;
   phonemizerFactory = mod;
   return mod;
+}
+
+async function getPhonemizerAssets(): Promise<{
+  wasmModule: WebAssembly.Module;
+  dataBuffer: ArrayBuffer;
+}> {
+  if (!phonemizerAssetsPromise) {
+    phonemizerAssetsPromise = (async () => {
+      const [wasmRes, dataRes] = await Promise.all([
+        fetch('/piper/piper_phonemize.wasm'),
+        fetch('/piper/piper_phonemize.data'),
+      ]);
+      if (!wasmRes.ok || !dataRes.ok) {
+        throw new Error('Не удалось загрузить встроенный фонемайзер Piper.');
+      }
+      const [wasmBytes, dataBuffer] = await Promise.all([
+        wasmRes.arrayBuffer(),
+        dataRes.arrayBuffer(),
+      ]);
+      const wasmModule = await WebAssembly.compile(wasmBytes);
+      return { wasmModule, dataBuffer };
+    })().catch((err) => {
+      phonemizerAssetsPromise = null;
+      throw err;
+    });
+  }
+  return phonemizerAssetsPromise;
 }
 
 async function readOpfsFile(filename: string): Promise<Blob | null> {
@@ -388,13 +424,40 @@ export async function warmUpPiperVoices(
   onProgress?: (info: PiperProgressInfo) => void
 ): Promise<void> {
   const unique = Array.from(new Set(voiceIds));
-  await getPhonemizerFactory().catch(() => null);
-  for (const voiceId of unique) {
-    await Promise.all([
-      getModelConfig(voiceId).catch(() => null),
-      getOrCreateSession(voiceId, undefined, onProgress).catch(() => null),
-    ]);
-  }
+  const pctByVoice = new Map<PiperVoiceId, number>();
+  unique.forEach((v) => pctByVoice.set(v, 0));
+
+  const reportCombined = (activeVoice: PiperVoiceId, info?: PiperProgressInfo) => {
+    if (info) {
+      pctByVoice.set(activeVoice, info.percent);
+    }
+    if (!onProgress) return;
+    let sum = 0;
+    for (const p of pctByVoice.values()) sum += p;
+    const avgPct = Math.round(sum / Math.max(1, unique.length));
+    onProgress({
+      voiceId: activeVoice,
+      percent: avgPct,
+      loadedMb: info?.loadedMb ?? 0,
+      totalMb: info?.totalMb ?? 0,
+    });
+  };
+
+  await Promise.all([
+    getOrt().catch(() => null),
+    getPhonemizerFactory().catch(() => null),
+    getPhonemizerAssets().catch(() => null),
+    ...unique.map(async (voiceId) => {
+      await Promise.all([
+        getModelConfig(voiceId).catch(() => null),
+        getOrCreateSession(voiceId, undefined, (info) =>
+          reportCombined(voiceId, info)
+        ).catch(() => null),
+      ]);
+      pctByVoice.set(voiceId, 100);
+      reportCombined(voiceId);
+    }),
+  ]);
 }
 
 const SAFE_YO_WORDS: Record<string, string> = {
@@ -599,7 +662,10 @@ async function phonemizeText(
   text: string,
   espeakVoice: string
 ): Promise<number[]> {
-  const factory = await getPhonemizerFactory();
+  const [factory, assets] = await Promise.all([
+    getPhonemizerFactory(),
+    getPhonemizerAssets().catch(() => null),
+  ]);
   const inputJson = JSON.stringify([{ text }]);
 
   return new Promise<number[]>((resolve, reject) => {
@@ -638,6 +704,23 @@ async function phonemizeText(
           if (file.endsWith('.data')) return '/piper/piper_phonemize.data';
           return file;
         },
+        ...(assets
+          ? {
+              instantiateWasm: (imports, successCallback) => {
+                WebAssembly.instantiate(assets.wasmModule, imports)
+                  .then((instance) => successCallback(instance))
+                  .catch((err) => {
+                    if (!settled) {
+                      settled = true;
+                      window.clearTimeout(timer);
+                      reject(err instanceof Error ? err : new Error(String(err)));
+                    }
+                  });
+                return {};
+              },
+              getPreloadedPackage: () => assets.dataBuffer,
+            }
+          : {}),
       })
       .then((mod) => {
         if (settled) return;

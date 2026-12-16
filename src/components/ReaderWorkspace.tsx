@@ -56,10 +56,12 @@ import {
   runComicOcr,
 } from '../utils/ocrEngine';
 import {
+  areVoicesWarmedUp,
   prefetchBlockWav,
   speakBlocks,
   speakSingleBlockAwaitable,
   stopAllSpeech,
+  warmUpAllVoices,
   type TtsProgressInfo,
 } from '../utils/ttsEngine';
 import type { EmotionTone, SpeakerGender } from '../utils/voiceAi';
@@ -121,8 +123,14 @@ interface CropSelection {
   endY: number;
 }
 
+const GENDER_BADGE_LABELS: Record<SpeakerGender, string> = {
+  female: 'Ж · Женский',
+  male: 'М · Мужской',
+  neutral: 'Д · Рассказчик',
+};
+
 function makeBlockKey(pageId: string, block: OcrGroupedBlock): string {
-  const yBucket = block.bbox ? Math.round(block.bbox.y0 / 28) : block.id;
+  const yBucket = block.bbox ? Math.round(block.bbox.y0 / 48) : block.id;
   const cleanSnippet = block.text.trim().toLowerCase().slice(0, 36);
   return `${pageId}::${yBucket}::${cleanSnippet}`;
 }
@@ -599,7 +607,7 @@ export const ReaderWorkspace: React.FC<ReaderWorkspaceProps> = ({
             const safeTop =
               segCursor <= 40
                 ? 0
-                : findQuietGutterY(tileSet, Math.max(0, segCursor - 90), 90);
+                : findQuietGutterY(tileSet, Math.max(0, segCursor - 140), 110);
             const rawBot = Math.min(tileSet.totalHeight, segCursor + 1700);
             const safeBot =
               rawBot >= tileSet.totalHeight - 40
@@ -784,6 +792,28 @@ export const ReaderWorkspace: React.FC<ReaderWorkspaceProps> = ({
     const runLoop = async () => {
       liveLoopRunningRef.current = true;
       try {
+        if (!areVoicesWarmedUp()) {
+          isScanningVisibleRef.current = true;
+          setScanStatus('Подготовка встроенного движка голосов...');
+          try {
+            await warmUpAllVoices({
+              voiceProfiles: voiceProfilesRef.current,
+              onProgress: (label, percent) => {
+                setScanStatus(label);
+                setDownloadProgress({
+                  voiceId: 'Piper VITS',
+                  loadedMb: percent,
+                  totalMb: 100,
+                  percent,
+                });
+              },
+            });
+          } finally {
+            isScanningVisibleRef.current = false;
+            setDownloadProgress(null);
+          }
+        }
+
         while (liveReadingRef.current) {
           const tileSet = tileSetRef.current;
           const page = activePageRef.current;
@@ -1693,7 +1723,7 @@ export const ReaderWorkspace: React.FC<ReaderWorkspaceProps> = ({
             : downloadProgress
               ? `Подготовка встроенного голоса ${downloadProgress.voiceId} (локально): ${downloadProgress.percent}%`
               : synthesizingBlockId !== null
-                ? 'Синтез речи (Silero / Piper)...'
+                ? 'Синтез речи (Piper VITS)...'
                 : scanStatus}
         </div>
 
@@ -1739,7 +1769,7 @@ export const ReaderWorkspace: React.FC<ReaderWorkspaceProps> = ({
                 >
                   <div className="flex items-center justify-between gap-2">
                     <span className="font-mono-tabular font-semibold text-[#181615] dark:text-[#F2EFE9]">
-                      #{block.id} · {EMOTION_LABELS[block.emotion]}
+                      #{block.id} · {GENDER_BADGE_LABELS[block.gender]}
                       {alreadyRead ? ' · прочитано' : ''}
                     </span>
                     <button
@@ -1750,6 +1780,9 @@ export const ReaderWorkspace: React.FC<ReaderWorkspaceProps> = ({
                       <Play className="h-3 w-3" />
                       <span>Озвучить</span>
                     </button>
+                  </div>
+                  <div className="mt-0.5 text-[10px] text-[#6B655E] dark:text-[#9CA3AF]">
+                    Интонация: {EMOTION_LABELS[block.emotion]}
                   </div>
                   <p className="mt-1 leading-relaxed text-[#181615] dark:text-[#F2EFE9]">
                     {block.text}
@@ -2273,6 +2306,15 @@ export const ReaderWorkspace: React.FC<ReaderWorkspaceProps> = ({
                     >
                       {ocrResult.lines.map((line) => {
                         const isSpeaking = speakingBlockId === line.bubbleGroup;
+                        const parentBlock = ocrResult.groupedBlocks.find(
+                          (b) => b.id === line.bubbleGroup
+                        );
+                        const roleStroke =
+                          parentBlock?.gender === 'female'
+                            ? '#E11D48'
+                            : parentBlock?.gender === 'neutral'
+                              ? '#D97706'
+                              : '#2563EB';
                         return (
                           <g key={line.id}>
                             <rect
@@ -2283,11 +2325,18 @@ export const ReaderWorkspace: React.FC<ReaderWorkspaceProps> = ({
                               rx={4}
                               fill={
                                 isSpeaking
-                                  ? 'rgba(217, 56, 30, 0.18)'
-                                  : 'rgba(24, 22, 21, 0.04)'
+                                  ? 'rgba(217, 56, 30, 0.22)'
+                                  : parentBlock?.gender === 'neutral'
+                                    ? 'rgba(217, 119, 6, 0.08)'
+                                    : 'rgba(24, 22, 21, 0.04)'
                               }
-                              stroke={isSpeaking ? '#D9381E' : '#2563EB'}
+                              stroke={isSpeaking ? '#D9381E' : roleStroke}
                               strokeWidth={isSpeaking ? 3 : 1.5}
+                              strokeDasharray={
+                                !isSpeaking && parentBlock?.gender === 'neutral'
+                                  ? '6 3'
+                                  : undefined
+                              }
                             />
                           </g>
                         );

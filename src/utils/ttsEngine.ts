@@ -635,6 +635,7 @@ export function prefetchBlockWav(params: {
 
 let activeWarmupPromise: Promise<void> | null = null;
 let voicesReadyFlag = false;
+let lastWarmedSignature = '';
 
 export function areVoicesWarmedUp(): boolean {
   return voicesReadyFlag;
@@ -644,13 +645,21 @@ export async function warmUpAllVoices(params: {
   voiceProfiles: VoiceProfilesMap;
   onProgress?: (label: string, percent: number) => void;
 }): Promise<void> {
-  if (voicesReadyFlag) return;
-  if (activeWarmupPromise) return activeWarmupPromise;
-
   const { voiceProfiles, onProgress } = params;
+  const sig = [
+    voiceProfiles.female?.source ?? '',
+    voiceProfiles.male?.source ?? '',
+    voiceProfiles.neutral?.source ?? '',
+  ].join('|');
+
+  if (voicesReadyFlag && lastWarmedSignature === sig) return;
+  if (activeWarmupPromise && lastWarmedSignature === sig) return activeWarmupPromise;
+
+  voicesReadyFlag = false;
+  lastWarmedSignature = sig;
+
   const task = (async () => {
     const { warmUpPiperVoices } = await import('./piperOffline');
-    const { warmUpSilero } = await import('./sileroOffline');
 
     const piperVoicesToWarm: PiperVoiceId[] = [];
     let needsSilero = false;
@@ -663,25 +672,44 @@ export async function warmUpAllVoices(params: {
         piperVoicesToWarm.push(src);
       }
     }
-    if (piperVoicesToWarm.length === 0) {
-      piperVoicesToWarm.push('ru_RU-dmitri-medium', 'ru_RU-ruslan-medium');
-    }
-
-    onProgress?.('Инициализация встроенных голосов...', 10);
-    if (needsSilero) {
-      await warmUpSilero((info) => {
-        onProgress?.(`Подготовка голоса ${info.voiceId}...`, Math.max(10, Math.round(info.percent * 0.5)));
-      });
-    }
-
-    await warmUpPiperVoices(piperVoicesToWarm, (info) => {
-      const base = needsSilero ? 50 : 10;
-      const span = 100 - base;
-      onProgress?.(
-        `Подготовка голоса ${info.voiceId}...`,
-        Math.min(99, base + Math.round((info.percent / 100) * span))
+    if (piperVoicesToWarm.length === 0 && !needsSilero) {
+      piperVoicesToWarm.push(
+        'ru_RU-irina-medium',
+        'ru_RU-dmitri-medium',
+        'ru_RU-ruslan-medium'
       );
-    });
+    }
+
+    onProgress?.('Инициализация встроенного движка голосов...', 10);
+
+    const tasks: Promise<unknown>[] = [];
+    if (needsSilero) {
+      tasks.push(
+        import('./sileroOffline').then(({ warmUpSilero }) =>
+          warmUpSilero((info) => {
+            onProgress?.(
+              `Подготовка голоса ${info.voiceId}...`,
+              Math.max(10, Math.round(info.percent * 0.5))
+            );
+          })
+        )
+      );
+    }
+
+    if (piperVoicesToWarm.length > 0) {
+      tasks.push(
+        warmUpPiperVoices(piperVoicesToWarm, (info) => {
+          const base = needsSilero ? 50 : 12;
+          const span = 100 - base;
+          onProgress?.(
+            `Подготовка голосов Piper (${info.voiceId})...`,
+            Math.min(99, base + Math.round((info.percent / 100) * span))
+          );
+        })
+      );
+    }
+
+    await Promise.all(tasks);
 
     voicesReadyFlag = true;
     onProgress?.('Все голоса готовы в памяти', 100);
