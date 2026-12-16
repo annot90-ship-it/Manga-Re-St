@@ -401,8 +401,8 @@ export const BrowserWorkspace: React.FC<BrowserWorkspaceProps> = ({
     if (!view) return;
     const onStart = () => setWebviewLoading(true);
     const onStop = () => setWebviewLoading(false);
-    const onNavigate = (event: { url?: string }) => {
-      const nextUrl = event.url || '';
+    const onNavigate = (event: Event) => {
+      const nextUrl = (event as Event & { url?: string }).url || '';
       if (!nextUrl.startsWith('http://') && !nextUrl.startsWith('https://')) return;
       setActiveUrl(nextUrl);
       setUrlInput(nextUrl);
@@ -414,9 +414,13 @@ export const BrowserWorkspace: React.FC<BrowserWorkspaceProps> = ({
       });
       void fetchExtractedAssets(nextUrl);
     };
-    const onTitle = (event: { title?: string }) => { if (event.title) setPageTitle(event.title); };
-    const onFailure = (event: { errorCode?: number; errorDescription?: string }) => {
-      if (event.errorCode !== -3) setPageError(event.errorDescription || 'Не удалось загрузить страницу в браузере.');
+    const onTitle = (event: Event) => {
+      const title = (event as Event & { title?: string }).title;
+      if (title) setPageTitle(title);
+    };
+    const onFailure = (event: Event) => {
+      const failure = event as Event & { errorCode?: number; errorDescription?: string };
+      if (failure.errorCode !== -3) setPageError(failure.errorDescription || 'Не удалось загрузить страницу в браузере.');
     };
     view.addEventListener('did-start-loading', onStart);
     view.addEventListener('did-stop-loading', onStop);
