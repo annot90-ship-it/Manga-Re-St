@@ -125,7 +125,7 @@ export const VoiceTuningPanels: React.FC<VoiceTuningPanelsProps> = ({
                       }
                       className="mt-1 w-full rounded-lg border border-[#E5E0D8] bg-[#F3EFE8] px-2.5 py-1.5 text-xs font-medium text-[#181615] focus-visible:outline-2 focus-visible:outline-[#D9381E] dark:border-[#23262F] dark:bg-[#0D0E12] dark:text-[#F2EFE9]"
                     >
-                      {VOICE_SOURCE_OPTIONS.map((opt) => (
+                      {VOICE_SOURCE_OPTIONS.filter((opt) => opt.gender === meta.gender).map((opt) => (
                         <option key={opt.value} value={opt.value}>
                           {opt.label}
                         </option>

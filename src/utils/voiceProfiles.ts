@@ -90,12 +90,12 @@ export const VOICE_ROLE_META: VoiceRoleMetaInfo[] = [
   },
 ];
 
-export const VOICE_SOURCE_OPTIONS: { value: VoiceSourceId; label: string }[] = [
-  { value: 'baya', label: 'Baya · женский' },
-  { value: 'kseniya', label: 'Ksenia · женский' },
-  { value: 'eugene', label: 'Eugene · мужской' },
-  { value: 'aidar', label: 'Aidar · мужской' },
-  { value: 'xenia', label: 'Xenia · рассказчик' },
+export const VOICE_SOURCE_OPTIONS: { value: VoiceSourceId; label: string; gender: SpeakerGender }[] = [
+  { value: 'baya', label: 'Baya · женский', gender: 'female' },
+  { value: 'kseniya', label: 'Ksenia · женский', gender: 'female' },
+  { value: 'eugene', label: 'Eugene · мужской', gender: 'male' },
+  { value: 'aidar', label: 'Aidar · мужской', gender: 'male' },
+  { value: 'xenia', label: 'Xenia · рассказчик', gender: 'neutral' },
 ];
 
 const STORAGE_KEY = 'mangareader_voice_profiles_v4';
@@ -107,11 +107,16 @@ function clamp(val: number, min: number, max: number, fallback: number): number 
 
 function sanitizeRoleProfile(
   raw: (Partial<VoiceRoleProfile> & { source?: string }) | undefined,
-  fallback: VoiceRoleProfile
+  fallback: VoiceRoleProfile,
+  gender: SpeakerGender
 ): VoiceRoleProfile {
   if (!raw) return { ...fallback };
-  const validSources: VoiceSourceId[] = ['baya', 'kseniya', 'eugene', 'aidar', 'xenia'];
-  const resolvedSource = validSources.includes(raw.source as VoiceSourceId)
+  const validSources: Record<SpeakerGender, VoiceSourceId[]> = {
+    female: ['baya', 'kseniya'],
+    male: ['eugene', 'aidar'],
+    neutral: ['xenia'],
+  };
+  const resolvedSource = validSources[gender].includes(raw.source as VoiceSourceId)
     ? (raw.source as VoiceSourceId)
     : fallback.source;
 
@@ -145,15 +150,16 @@ export function loadVoiceProfiles(): VoiceProfilesMap {
     if (v3Str) {
       const parsed = JSON.parse(v3Str) as Partial<VoiceProfilesMap>;
       return {
-        female: sanitizeRoleProfile(parsed.female, DEFAULT_VOICE_PROFILES.female),
-        male: sanitizeRoleProfile(parsed.male, DEFAULT_VOICE_PROFILES.male),
-        neutral: sanitizeRoleProfile(parsed.neutral, DEFAULT_VOICE_PROFILES.neutral),
+        female: sanitizeRoleProfile(parsed.female, DEFAULT_VOICE_PROFILES.female, 'female'),
+        male: sanitizeRoleProfile(parsed.male, DEFAULT_VOICE_PROFILES.male, 'male'),
+        neutral: sanitizeRoleProfile(parsed.neutral, DEFAULT_VOICE_PROFILES.neutral, 'neutral'),
       };
     }
 
     const legacyStr =
       window.localStorage.getItem(LEGACY_STORAGE_KEYS[0]) ||
-      window.localStorage.getItem(LEGACY_STORAGE_KEYS[1]);
+      window.localStorage.getItem(LEGACY_STORAGE_KEYS[1]) ||
+      window.localStorage.getItem(LEGACY_STORAGE_KEYS[2]);
     if (!legacyStr) {
       return {
         female: { ...DEFAULT_VOICE_PROFILES.female },
