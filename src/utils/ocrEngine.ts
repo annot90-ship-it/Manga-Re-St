@@ -71,6 +71,7 @@ function clusterAndSortBoxes(
     let accText = '';
     let accConf = 0;
     let accCount = 0;
+    let accBox: { x0: number; y0: number; x1: number; y1: number } | null = null;
 
     sorted.forEach((box, idx) => {
       const h = box.bbox.y1 - box.bbox.y0;
@@ -91,16 +92,26 @@ function clusterAndSortBoxes(
             emotion: analysis.emotion,
             genderReason: analysis.reason,
             aiConfidence: analysis.confidence,
+            bbox: accBox ?? undefined,
           });
           currentGroup++;
           accText = '';
           accConf = 0;
           accCount = 0;
+          accBox = null;
         }
       }
       accText += (accText ? ' ' : '') + box.text;
       accConf += box.confidence;
       accCount++;
+      accBox = accBox
+        ? {
+            x0: Math.min(accBox.x0, box.bbox.x0),
+            y0: Math.min(accBox.y0, box.bbox.y0),
+            x1: Math.max(accBox.x1, box.bbox.x1),
+            y1: Math.max(accBox.y1, box.bbox.y1),
+          }
+        : { ...box.bbox };
       prevBottom = box.bbox.y1;
       prevRight = box.bbox.x1;
       prevY = box.bbox.y0;
@@ -128,6 +139,7 @@ function clusterAndSortBoxes(
         emotion: analysis.emotion,
         genderReason: analysis.reason,
         aiConfidence: analysis.confidence,
+        bbox: accBox ?? undefined,
       });
     }
 
@@ -241,6 +253,12 @@ function clusterAndSortBoxes(
       emotion: analysis.emotion,
       genderReason: analysis.reason,
       aiConfidence: analysis.confidence,
+      bbox: {
+        x0: bubble.minX,
+        y0: bubble.minY,
+        x1: bubble.maxX,
+        y1: bubble.maxY,
+      },
     });
 
     bubble.items.forEach((item) => {
@@ -287,9 +305,10 @@ export async function runComicOcr(params: {
   lang: OcrLanguage;
   direction: ReadingDirection;
   mode: PipelineMode;
+  regionY?: { y0: number; y1: number };
   onProgress?: (status: string, progress: number) => void;
 }): Promise<OcrRunResult> {
-  const { canvas, page, lang, direction, mode, onProgress } = params;
+  const { canvas, page, lang, direction, mode, regionY, onProgress } = params;
   const start = performance.now();
   const warnings: string[] = [];
 
@@ -376,8 +395,24 @@ export async function runComicOcr(params: {
         }
       }
     } else {
+      let ocrTarget: HTMLCanvasElement = canvas;
+      let offsetY = 0;
+
+      if (regionY) {
+        const ry0 = Math.max(0, Math.floor(regionY.y0));
+        const ry1 = Math.min(canvas.height, Math.ceil(regionY.y1));
+        const rh = Math.max(32, ry1 - ry0);
+        const slice = document.createElement('canvas');
+        slice.width = canvas.width;
+        slice.height = rh;
+        const sCtx = slice.getContext('2d');
+        sCtx?.drawImage(canvas, 0, ry0, canvas.width, rh, 0, 0, canvas.width, rh);
+        ocrTarget = slice;
+        offsetY = ry0;
+      }
+
       const result = await Promise.race([
-        worker.recognize(canvas, {}, { blocks: true }),
+        worker.recognize(ocrTarget, {}, { blocks: true }),
         timeoutPromise,
       ]);
 
@@ -390,7 +425,12 @@ export async function runComicOcr(params: {
             rawBoxes.push({
               text: cleaned,
               confidence: line.confidence,
-              bbox: line.bbox,
+              bbox: {
+                x0: line.bbox.x0,
+                y0: line.bbox.y0 + offsetY,
+                x1: line.bbox.x1,
+                y1: line.bbox.y1 + offsetY,
+              },
             });
           }
         }

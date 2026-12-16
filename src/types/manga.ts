@@ -69,6 +69,20 @@ export interface OcrGroupedBlock {
   genderReason: string;
   aiConfidence: number;
   confidence: number;
+  bbox?: {
+    x0: number;
+    y0: number;
+    x1: number;
+    y1: number;
+  };
+}
+
+export interface BrowserBookmark {
+  id: string;
+  title: string;
+  url: string;
+  category: 'manga' | 'site';
+  createdAt: number;
 }
 
 export interface OcrRunResult {

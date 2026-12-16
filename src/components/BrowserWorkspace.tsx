@@ -3,19 +3,24 @@ import { createPortal } from 'react-dom';
 import {
   ArrowLeft,
   ArrowRight,
+  Bookmark,
+  BookmarkCheck,
   BookmarkPlus,
   Camera,
+  Check,
   Crop,
   Film,
   Globe,
   Images,
   Monitor,
   MousePointerClick,
-  Pause,
-  Play,
+  Pencil,
+  Plus,
   RefreshCw,
   ScanText,
+  Search,
   Square,
+  Trash2,
   Upload,
   Video,
   Volume2,
@@ -23,12 +28,14 @@ import {
 } from 'lucide-react';
 import type {
   AppSettings,
+  BrowserBookmark,
   OcrGroupedBlock,
   OcrLanguage,
   OcrRunResult,
   ReadingDirection,
   SavedMediaItem,
 } from '../types/manga';
+import { loadBookmarks, saveBookmarks } from '../utils/bookmarksStore';
 import {
   captureImageElementToPngBlob,
   captureVideoFrameToPngBlob,
@@ -63,7 +70,7 @@ interface BrowserWorkspaceProps {
   }) => void;
 }
 
-type BrowserSubMode = 'webpage' | 'images' | 'video';
+type BrowserSubMode = 'webpage' | 'images' | 'video' | 'bookmarks';
 
 interface SelectionRect {
   startX: number;
@@ -71,12 +78,6 @@ interface SelectionRect {
   endX: number;
   endY: number;
 }
-
-const QUICK_BOOKMARKS = [
-  { label: 'Демо-манга (офлайн)', url: 'demo://manga' },
-  { label: 'Wikipedia: Manga', url: 'https://en.wikipedia.org/wiki/Manga' },
-  { label: 'Wikimedia Commons', url: 'https://commons.wikimedia.org/wiki/Category:Manga' },
-];
 
 export const BrowserWorkspace: React.FC<BrowserWorkspaceProps> = ({
   sidebarSlot,
@@ -92,6 +93,17 @@ export const BrowserWorkspace: React.FC<BrowserWorkspaceProps> = ({
   const [historyIdx, setHistoryIdx] = useState(0);
   const [pageTitle, setPageTitle] = useState('Демо-портал веб-манги');
   const [reloadNonce, setReloadNonce] = useState(0);
+
+  // Persistent Bookmarks state
+  const [bookmarks, setBookmarks] = useState<BrowserBookmark[]>(() => loadBookmarks());
+  const [bookmarkSearch, setBookmarkSearch] = useState('');
+  const [bookmarkFilter, setBookmarkFilter] = useState<'all' | 'manga' | 'site'>('all');
+  const [bookmarkEditorOpen, setBookmarkEditorOpen] = useState(false);
+  const [editingBmId, setEditingBmId] = useState<string | null>(null);
+  const [editingBmTitle, setEditingBmTitle] = useState('');
+  const [manualBmTitle, setManualBmTitle] = useState('');
+  const [manualBmUrl, setManualBmUrl] = useState('');
+  const [manualBmCategory, setManualBmCategory] = useState<'manga' | 'site'>('manga');
 
   const [isLoadingPage, setIsLoadingPage] = useState(false);
   const [pageError, setPageError] = useState<string | null>(null);
@@ -208,6 +220,10 @@ export const BrowserWorkspace: React.FC<BrowserWorkspaceProps> = ({
 
     setUrlInput(normalized);
     setActiveUrl(normalized);
+    setBookmarkEditorOpen(false);
+    if (subMode === 'bookmarks') {
+      setSubMode('webpage');
+    }
     if (pushHistory) {
       const next = [...history.slice(0, historyIdx + 1), normalized];
       setHistory(next);
@@ -219,6 +235,70 @@ export const BrowserWorkspace: React.FC<BrowserWorkspaceProps> = ({
   useEffect(() => {
     void fetchExtractedAssets(activeUrl);
   }, []);
+
+  const persistBookmarks = (next: BrowserBookmark[]) => {
+    setBookmarks(next);
+    saveBookmarks(next);
+  };
+
+  const currentBookmark = bookmarks.find((b) => b.url === activeUrl) || null;
+
+  const handleToggleCurrentBookmark = () => {
+    if (currentBookmark) {
+      setBookmarkEditorOpen((v) => !v);
+      return;
+    }
+    const created: BrowserBookmark = {
+      id: `bm-${Date.now()}`,
+      title: pageTitle || activeUrl,
+      url: activeUrl,
+      category: 'manga',
+      createdAt: Date.now(),
+    };
+    persistBookmarks([created, ...bookmarks]);
+    setBookmarkEditorOpen(true);
+  };
+
+  const handleUpdateBookmark = (
+    id: string,
+    patch: Partial<Pick<BrowserBookmark, 'title' | 'category'>>
+  ) => {
+    persistBookmarks(bookmarks.map((b) => (b.id === id ? { ...b, ...patch } : b)));
+  };
+
+  const handleDeleteBookmark = (id: string) => {
+    const next = bookmarks.filter((b) => b.id !== id);
+    persistBookmarks(next);
+    if (currentBookmark?.id === id) {
+      setBookmarkEditorOpen(false);
+    }
+  };
+
+  const handleAddManualBookmark = (e: React.FormEvent) => {
+    e.preventDefault();
+    const raw = manualBmUrl.trim();
+    if (!raw) return;
+    const normalized =
+      raw === 'demo://manga' || /^https?:\/\//i.test(raw) ? raw : `https://${raw}`;
+    const existing = bookmarks.find((b) => b.url === normalized);
+    if (existing) {
+      handleUpdateBookmark(existing.id, {
+        title: manualBmTitle.trim() || existing.title,
+        category: manualBmCategory,
+      });
+    } else {
+      const item: BrowserBookmark = {
+        id: `bm-${Date.now()}`,
+        title: manualBmTitle.trim() || normalized,
+        url: normalized,
+        category: manualBmCategory,
+        createdAt: Date.now(),
+      };
+      persistBookmarks([item, ...bookmarks]);
+    }
+    setManualBmTitle('');
+    setManualBmUrl('');
+  };
 
   // Sync picker mode with iframe bridge
   useEffect(() => {
@@ -934,6 +1014,24 @@ export const BrowserWorkspace: React.FC<BrowserWorkspaceProps> = ({
           </div>
 
           <button
+            type="button"
+            onClick={handleToggleCurrentBookmark}
+            title={currentBookmark ? 'Редактировать или удалить закладку' : 'Сохранить страницу в закладки'}
+            className={`flex items-center gap-1.5 rounded-lg border px-3 py-2 text-xs font-medium whitespace-nowrap shrink-0 transition-colors ${
+              currentBookmark
+                ? 'border-[#D9381E] bg-[#D9381E]/10 text-[#D9381E]'
+                : 'border-[#E5E0D8] bg-[#F3EFE8] text-[#181615] hover:bg-[#EBE6DC] dark:border-[#23262F] dark:bg-[#0D0E12] dark:text-[#F2EFE9]'
+            }`}
+          >
+            {currentBookmark ? (
+              <BookmarkCheck className="h-3.5 w-3.5" />
+            ) : (
+              <Bookmark className="h-3.5 w-3.5" />
+            )}
+            <span>{currentBookmark ? 'В закладках' : 'В закладки'}</span>
+          </button>
+
+          <button
             type="submit"
             className="rounded-lg bg-[#181615] px-4 py-2 text-xs font-semibold text-white whitespace-nowrap shrink-0 hover:bg-[#2A2826] dark:bg-[#D9381E] dark:hover:bg-[#B82D17]"
           >
@@ -941,9 +1039,53 @@ export const BrowserWorkspace: React.FC<BrowserWorkspaceProps> = ({
           </button>
         </form>
 
+        {bookmarkEditorOpen && currentBookmark && (
+          <div className="mt-2.5 flex flex-wrap items-center gap-2 rounded-lg border border-[#E5E0D8] bg-[#F3EFE8]/70 px-3 py-2 text-xs dark:border-[#23262F] dark:bg-[#0D0E12]">
+            <span className="font-medium text-[#6B655E] dark:text-[#9CA3AF]">Закладка:</span>
+            <input
+              type="text"
+              value={currentBookmark.title}
+              onChange={(e) =>
+                handleUpdateBookmark(currentBookmark.id, { title: e.target.value })
+              }
+              aria-label="Название закладки"
+              className="min-w-[180px] flex-1 rounded-md border border-[#E5E0D8] bg-[#FAF8F5] px-2.5 py-1 text-xs text-[#181615] dark:border-[#23262F] dark:bg-[#15171E] dark:text-[#F2EFE9]"
+            />
+            <select
+              value={currentBookmark.category}
+              onChange={(e) =>
+                handleUpdateBookmark(currentBookmark.id, {
+                  category: e.target.value as 'manga' | 'site',
+                })
+              }
+              aria-label="Тип закладки"
+              className="rounded-md border border-[#E5E0D8] bg-[#FAF8F5] px-2 py-1 text-xs text-[#181615] dark:border-[#23262F] dark:bg-[#15171E] dark:text-[#F2EFE9]"
+            >
+              <option value="manga">Манга / глава</option>
+              <option value="site">Сайт</option>
+            </select>
+            <button
+              type="button"
+              onClick={() => handleDeleteBookmark(currentBookmark.id)}
+              className="flex items-center gap-1 rounded-md border border-[#E5E0D8] bg-[#FAF8F5] px-2.5 py-1 text-xs text-[#D9381E] hover:bg-[#EBE6DC] dark:border-[#23262F] dark:bg-[#15171E]"
+            >
+              <Trash2 className="h-3 w-3" />
+              <span>Удалить</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setBookmarkEditorOpen(false)}
+              aria-label="Закрыть редактор закладки"
+              className="rounded-md p-1 text-[#6B655E] hover:text-[#181615] dark:text-[#9CA3AF]"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        )}
+
         {/* Sub-mode switcher & quick links */}
         <div className="mt-2.5 flex flex-wrap items-center justify-between gap-3 border-t border-[#E5E0D8] pt-2.5 dark:border-[#23262F]">
-          <div className="flex items-center gap-1 rounded-lg bg-[#F3EFE8] p-1 dark:bg-[#0D0E12]">
+          <div className="flex flex-wrap items-center gap-1 rounded-lg bg-[#F3EFE8] p-1 dark:bg-[#0D0E12]">
             {(
               [
                 { id: 'webpage', label: 'Веб-страница', icon: Globe },
@@ -953,6 +1095,7 @@ export const BrowserWorkspace: React.FC<BrowserWorkspaceProps> = ({
                   icon: Images,
                 },
                 { id: 'video', label: 'Видео / Экран', icon: Video },
+                { id: 'bookmarks', label: `Закладки (${bookmarks.length})`, icon: Bookmark },
               ] as const
             ).map((m) => {
               const Icon = m.icon;
@@ -976,14 +1119,14 @@ export const BrowserWorkspace: React.FC<BrowserWorkspaceProps> = ({
           </div>
 
           <div className="flex flex-wrap items-center gap-3 text-xs text-[#6B655E] dark:text-[#9CA3AF]">
-            {QUICK_BOOKMARKS.map((bm) => (
+            {bookmarks.slice(0, 3).map((bm) => (
               <button
-                key={bm.url}
+                key={bm.id}
                 type="button"
                 onClick={() => navigateTo(bm.url)}
-                className="underline-offset-4 hover:text-[#181615] hover:underline dark:hover:text-[#F2EFE9]"
+                className="max-w-[180px] truncate underline-offset-4 hover:text-[#181615] hover:underline dark:hover:text-[#F2EFE9]"
               >
-                {bm.label}
+                {bm.title}
               </button>
             ))}
           </div>
@@ -1247,6 +1390,208 @@ export const BrowserWorkspace: React.FC<BrowserWorkspaceProps> = ({
               </div>
             )}
           </div>
+        </div>
+      )}
+
+      {subMode === 'bookmarks' && (
+        <div className="space-y-4 rounded-xl border border-[#E5E0D8] bg-[#FAF8F5] p-5 dark:border-[#23262F] dark:bg-[#15171E]">
+          <div className="flex flex-wrap items-end justify-between gap-4 border-b border-[#E5E0D8] pb-4 dark:border-[#23262F]">
+            <div>
+              <h2 className="font-editorial text-2xl font-semibold text-[#181615] dark:text-[#F2EFE9]">
+                Закладки сайтов и манхв
+              </h2>
+              <p className="mt-1 text-xs text-[#6B655E] dark:text-[#9CA3AF]">
+                Сохраняйте нужные сайты и отдельные главы, чтобы быстро возвращаться к чтению и озвучке.
+              </p>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="flex items-center gap-1 rounded-lg bg-[#F3EFE8] p-1 dark:bg-[#0D0E12]">
+                {(
+                  [
+                    { id: 'all', label: 'Все' },
+                    { id: 'manga', label: 'Манга / главы' },
+                    { id: 'site', label: 'Сайты' },
+                  ] as const
+                ).map((f) => (
+                  <button
+                    key={f.id}
+                    type="button"
+                    onClick={() => setBookmarkFilter(f.id)}
+                    className={`rounded-md px-2.5 py-1 text-xs font-medium whitespace-nowrap transition-colors ${
+                      bookmarkFilter === f.id
+                        ? 'bg-[#FAF8F5] text-[#181615] shadow-xs dark:bg-[#1E212B] dark:text-[#F2EFE9]'
+                        : 'text-[#6B655E] hover:text-[#181615] dark:text-[#9CA3AF]'
+                    }`}
+                  >
+                    {f.label}
+                  </button>
+                ))}
+              </div>
+
+              <div className="relative">
+                <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[#6B655E]" />
+                <input
+                  type="text"
+                  value={bookmarkSearch}
+                  onChange={(e) => setBookmarkSearch(e.target.value)}
+                  placeholder="Поиск закладок..."
+                  className="w-48 rounded-lg border border-[#E5E0D8] bg-[#F3EFE8] py-1.5 pl-8 pr-3 text-xs text-[#181615] dark:border-[#23262F] dark:bg-[#0D0E12] dark:text-[#F2EFE9]"
+                />
+              </div>
+            </div>
+          </div>
+
+          {/* Add manual bookmark form */}
+          <form
+            onSubmit={handleAddManualBookmark}
+            className="flex flex-wrap items-center gap-2 rounded-lg border border-[#E5E0D8] bg-[#F3EFE8]/60 p-3 dark:border-[#23262F] dark:bg-[#0D0E12]"
+          >
+            <input
+              type="text"
+              value={manualBmTitle}
+              onChange={(e) => setManualBmTitle(e.target.value)}
+              placeholder="Название (например, Поднятие уровня — гл. 12)"
+              className="min-w-[200px] flex-1 rounded-lg border border-[#E5E0D8] bg-[#FAF8F5] px-3 py-1.5 text-xs text-[#181615] dark:border-[#23262F] dark:bg-[#15171E] dark:text-[#F2EFE9]"
+            />
+            <input
+              type="text"
+              value={manualBmUrl}
+              onChange={(e) => setManualBmUrl(e.target.value)}
+              placeholder="https://..."
+              required
+              className="min-w-[200px] flex-1 rounded-lg border border-[#E5E0D8] bg-[#FAF8F5] px-3 py-1.5 font-mono-tabular text-xs text-[#181615] dark:border-[#23262F] dark:bg-[#15171E] dark:text-[#F2EFE9]"
+            />
+            <select
+              value={manualBmCategory}
+              onChange={(e) => setManualBmCategory(e.target.value as 'manga' | 'site')}
+              aria-label="Категория закладки"
+              className="rounded-lg border border-[#E5E0D8] bg-[#FAF8F5] px-2.5 py-1.5 text-xs font-medium text-[#181615] dark:border-[#23262F] dark:bg-[#15171E] dark:text-[#F2EFE9]"
+            >
+              <option value="manga">Манга / глава</option>
+              <option value="site">Сайт</option>
+            </select>
+            <button
+              type="submit"
+              className="flex items-center gap-1.5 rounded-lg bg-[#D9381E] px-3 py-1.5 text-xs font-semibold text-white whitespace-nowrap hover:bg-[#B82D17]"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              <span>Добавить</span>
+            </button>
+          </form>
+
+          {(() => {
+            const q = bookmarkSearch.trim().toLowerCase();
+            const visibleBookmarks = bookmarks.filter((b) => {
+              if (bookmarkFilter !== 'all' && b.category !== bookmarkFilter) return false;
+              if (!q) return true;
+              return (
+                b.title.toLowerCase().includes(q) || b.url.toLowerCase().includes(q)
+              );
+            });
+
+            if (visibleBookmarks.length === 0) {
+              return (
+                <div className="rounded-xl border border-dashed border-[#E5E0D8] px-6 py-10 text-center text-xs text-[#6B655E] dark:border-[#23262F] dark:text-[#9CA3AF]">
+                  Закладок по текущему фильтру не найдено. Нажмите «В закладки» рядом с адресной строкой на любой странице.
+                </div>
+              );
+            }
+
+            return (
+              <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+                {visibleBookmarks.map((bm) => {
+                  const isEditing = editingBmId === bm.id;
+                  const isCurrent = bm.url === activeUrl;
+                  return (
+                    <div
+                      key={bm.id}
+                      className={`flex flex-col justify-between rounded-xl border p-4 transition-colors ${
+                        isCurrent
+                          ? 'border-[#D9381E] bg-[#D9381E]/5'
+                          : 'border-[#E5E0D8] bg-[#F3EFE8]/45 dark:border-[#23262F] dark:bg-[#0D0E12]'
+                      }`}
+                    >
+                      <div>
+                        <div className="text-[11px] text-[#6B655E] dark:text-[#9CA3AF]">
+                          {bm.category === 'manga' ? 'Манга / глава' : 'Сайт'} ·{' '}
+                          {new Date(bm.createdAt).toLocaleDateString('ru-RU')}
+                        </div>
+                        {isEditing ? (
+                          <div className="mt-1.5 flex items-center gap-1.5">
+                            <input
+                              type="text"
+                              value={editingBmTitle}
+                              onChange={(e) => setEditingBmTitle(e.target.value)}
+                              className="w-full rounded-md border border-[#E5E0D8] bg-[#FAF8F5] px-2.5 py-1 text-xs text-[#181615] dark:border-[#23262F] dark:bg-[#15171E] dark:text-[#F2EFE9]"
+                            />
+                            <button
+                              type="button"
+                              onClick={() => {
+                                if (editingBmTitle.trim()) {
+                                  handleUpdateBookmark(bm.id, {
+                                    title: editingBmTitle.trim(),
+                                  });
+                                }
+                                setEditingBmId(null);
+                              }}
+                              aria-label="Сохранить название"
+                              className="rounded-md bg-[#181615] p-1.5 text-white dark:bg-[#D9381E]"
+                            >
+                              <Check className="h-3.5 w-3.5" />
+                            </button>
+                          </div>
+                        ) : (
+                          <h3 className="mt-1 truncate text-sm font-semibold text-[#181615] dark:text-[#F2EFE9]">
+                            {bm.title}
+                          </h3>
+                        )}
+                        <div className="mt-1 truncate font-mono-tabular text-[11px] text-[#6B655E] dark:text-[#9CA3AF]">
+                          {bm.url}
+                        </div>
+                      </div>
+
+                      <div className="mt-3 flex items-center justify-between border-t border-[#E5E0D8] pt-2.5 dark:border-[#23262F]">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSubMode('webpage');
+                            navigateTo(bm.url);
+                          }}
+                          className="flex items-center gap-1.5 rounded-lg bg-[#D9381E] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#B82D17]"
+                        >
+                          <Globe className="h-3.5 w-3.5" />
+                          <span>Открыть</span>
+                        </button>
+
+                        <div className="flex items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setEditingBmId(bm.id);
+                              setEditingBmTitle(bm.title);
+                            }}
+                            aria-label="Переименовать закладку"
+                            className="rounded-lg border border-[#E5E0D8] bg-[#FAF8F5] p-1.5 text-[#4A453F] hover:bg-[#EBE6DC] dark:border-[#23262F] dark:bg-[#15171E] dark:text-[#D1D5DB]"
+                          >
+                            <Pencil className="h-3.5 w-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteBookmark(bm.id)}
+                            aria-label="Удалить закладку"
+                            className="rounded-lg border border-[#E5E0D8] bg-[#FAF8F5] p-1.5 text-[#6B655E] hover:text-[#D9381E] dark:border-[#23262F] dark:bg-[#15171E] dark:text-[#9CA3AF]"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            );
+          })()}
         </div>
       )}
 

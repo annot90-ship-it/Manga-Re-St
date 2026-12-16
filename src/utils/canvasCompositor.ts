@@ -146,9 +146,18 @@ export async function renderPageToCanvas(
   const sw = page.crop ? Math.round(page.crop.w * natW) : natW;
   const sh = page.crop ? Math.round(page.crop.h * natH) : natH;
 
-  const targetWidth = Math.min(1100, Math.max(780, sw));
-  const scale = targetWidth / sw;
-  const targetHeight = Math.round(sh * scale);
+  const hasOverlayBubbles = Boolean(page.bubbles && page.bubbles.length > 0);
+  const maxWidth = hasOverlayBubbles ? 1100 : 2000;
+  let targetWidth = Math.min(maxWidth, Math.max(hasOverlayBubbles ? 780 : 960, sw));
+  let scale = targetWidth / sw;
+  let targetHeight = Math.round(sh * scale);
+
+  const MAX_CANVAS_HEIGHT = 15000;
+  if (targetHeight > MAX_CANVAS_HEIGHT) {
+    targetHeight = MAX_CANVAS_HEIGHT;
+    scale = targetHeight / sh;
+    targetWidth = Math.max(400, Math.round(sw * scale));
+  }
 
   const canvas = document.createElement('canvas');
   canvas.width = targetWidth;

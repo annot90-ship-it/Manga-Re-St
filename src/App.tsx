@@ -262,6 +262,55 @@ export function App() {
     e.target.value = '';
   };
 
+  const handleDeleteSeries = (seriesId: string) => {
+    const target = seriesList.find((s) => s.id === seriesId);
+    if (target) {
+      for (const p of target.pages) {
+        if (p.imageSrc.startsWith('blob:')) {
+          URL.revokeObjectURL(p.imageSrc);
+        }
+      }
+    }
+
+    const remaining = seriesList.filter((s) => s.id !== seriesId);
+    setSeriesList(remaining);
+
+    setProgressMap((prev) => {
+      const next = { ...prev };
+      delete next[seriesId];
+      try {
+        localStorage.setItem(PROGRESS_STORAGE_KEY, JSON.stringify(next));
+      } catch {
+        // Ignore storage errors
+      }
+      return next;
+    });
+
+    if (selectedSeriesId === seriesId) {
+      const nextSeries = remaining[0];
+      if (nextSeries) {
+        setSelectedSeriesId(nextSeries.id);
+        setPageIndex(progressMap[nextSeries.id] ?? 0);
+      } else {
+        setSelectedSeriesId('');
+        setPageIndex(0);
+      }
+    }
+  };
+
+  const handleRestoreDemoSeries = () => {
+    setSeriesList((prev) => {
+      const existingIds = new Set(prev.map((s) => s.id));
+      const toAdd = DEMO_SERIES.filter((d) => !existingIds.has(d.id));
+      const merged = [...prev, ...toAdd];
+      if (!selectedSeriesId && merged[0]) {
+        setSelectedSeriesId(merged[0].id);
+        setPageIndex(0);
+      }
+      return merged;
+    });
+  };
+
   const handleSaveMediaItem = async (item: SavedMediaItem) => {
     await addSavedItem(item);
     setSavedItems((prev) => [item, ...prev.filter((p) => p.id !== item.id)]);
@@ -341,11 +390,11 @@ export function App() {
   };
 
   const activeSeries =
-    seriesList.find((s) => s.id === selectedSeriesId) || seriesList[0];
+    seriesList.find((s) => s.id === selectedSeriesId) || seriesList[0] || null;
 
   const contextLabel =
     activeTab === 'reader'
-      ? activeSeries.title
+      ? activeSeries?.title || 'Библиотека пуста'
       : activeTab === 'browser'
         ? 'Чтение и захват манги с веб-страниц'
         : activeTab === 'saved'
@@ -399,6 +448,8 @@ export function App() {
                 setSelectedSeriesId(id);
                 setPageIndex(progressMap[id] ?? 0);
               }}
+              onDeleteSeries={handleDeleteSeries}
+              onRestoreDemoSeries={handleRestoreDemoSeries}
               pageIndex={pageIndex}
               onChangePage={(idx) => updateProgress(selectedSeriesId, idx)}
               progressMap={progressMap}

@@ -24,12 +24,62 @@ let activePauseTimer: number | null = null;
 let activeBufferSource: AudioBufferSourceNode | null = null;
 let activeAbortController: AbortController | null = null;
 let sharedAudioCtx: AudioContext | null = null;
+let liveRecordDest: MediaStreamAudioDestinationNode | null = null;
+let liveKeepAliveOsc: OscillatorNode | null = null;
+let liveKeepAliveGain: GainNode | null = null;
+let liveTapRefCount = 0;
 
-function getAudioContext(): AudioContext {
+export function getAudioContext(): AudioContext {
   if (!sharedAudioCtx || sharedAudioCtx.state === 'closed') {
     sharedAudioCtx = new AudioContext();
+    liveRecordDest = null;
+    liveKeepAliveOsc = null;
+    liveKeepAliveGain = null;
   }
   return sharedAudioCtx;
+}
+
+export function acquireTtsAudioTap(): {
+  stream: MediaStream;
+  release: () => void;
+} {
+  const ctx = getAudioContext();
+  if (ctx.state === 'suspended') {
+    void ctx.resume();
+  }
+  if (!liveRecordDest) {
+    liveRecordDest = ctx.createMediaStreamDestination();
+    // Silent keep-alive ensures MediaRecorder receives continuous audio frames before first speech
+    liveKeepAliveOsc = ctx.createOscillator();
+    liveKeepAliveGain = ctx.createGain();
+    liveKeepAliveGain.gain.value = 0;
+    liveKeepAliveOsc.connect(liveKeepAliveGain);
+    liveKeepAliveGain.connect(liveRecordDest);
+    liveKeepAliveOsc.start();
+  }
+  liveTapRefCount += 1;
+
+  let released = false;
+  return {
+    stream: liveRecordDest.stream,
+    release: () => {
+      if (released) return;
+      released = true;
+      liveTapRefCount = Math.max(0, liveTapRefCount - 1);
+      if (liveTapRefCount === 0 && liveRecordDest) {
+        try {
+          liveKeepAliveOsc?.stop();
+          liveKeepAliveOsc?.disconnect();
+          liveKeepAliveGain?.disconnect();
+        } catch {
+          // ignore
+        }
+        liveKeepAliveOsc = null;
+        liveKeepAliveGain = null;
+        liveRecordDest = null;
+      }
+    },
+  };
 }
 
 function clearPendingTimer(): void {
@@ -86,9 +136,9 @@ async function playWavBufferWithTimbre(params: {
   profile: VoiceRoleProfile;
   isSilero: boolean;
   sessionId: number;
-}): Promise<void> {
+}): Promise<boolean> {
   const { wavBuffer, gender, rate, profile, isSilero, sessionId } = params;
-  if (sessionId !== activeSpeechSession) return;
+  if (sessionId !== activeSpeechSession) return false;
 
   const ctx = getAudioContext();
   if (ctx.state === 'suspended') {
@@ -96,7 +146,7 @@ async function playWavBufferWithTimbre(params: {
   }
 
   const decoded = await ctx.decodeAudioData(wavBuffer);
-  if (sessionId !== activeSpeechSession) return;
+  if (sessionId !== activeSpeechSession) return false;
 
   const source = ctx.createBufferSource();
   source.buffer = decoded;
@@ -142,20 +192,29 @@ async function playWavBufferWithTimbre(params: {
   const convolver = ctx.createConvolver();
   convolver.buffer = getStudioRoomImpulse(ctx);
 
+  const outputBus = ctx.createGain();
+  outputBus.gain.value = 1;
+
   source.connect(deHarsh);
   deHarsh.connect(bodyEq);
   bodyEq.connect(airEq);
   airEq.connect(compressor);
 
   compressor.connect(dryGain);
-  dryGain.connect(ctx.destination);
+  dryGain.connect(outputBus);
 
   compressor.connect(convolver);
   convolver.connect(wetGain);
-  wetGain.connect(ctx.destination);
+  wetGain.connect(outputBus);
 
-  await new Promise<void>((resolve) => {
+  outputBus.connect(ctx.destination);
+  if (liveRecordDest) {
+    outputBus.connect(liveRecordDest);
+  }
+
+  return await new Promise<boolean>((resolve) => {
     source.onended = () => {
+      const completedNaturally = sessionId === activeSpeechSession;
       if (activeBufferSource === source) {
         activeBufferSource = null;
       }
@@ -168,10 +227,11 @@ async function playWavBufferWithTimbre(params: {
         dryGain.disconnect();
         convolver.disconnect();
         wetGain.disconnect();
+        outputBus.disconnect();
       } catch {
         // ignore
       }
-      resolve();
+      resolve(completedNaturally);
     };
     source.start(0);
   });
@@ -277,6 +337,7 @@ export function speakBlocks(params: {
   voiceProfiles?: VoiceProfilesMap;
   expressiveMode?: boolean;
   onBlockStart?: (blockId: number) => void;
+  onBlockComplete?: (blockId: number) => void;
   onSynthesizing?: (blockId: number | null) => void;
   onDownloadProgress?: (info: TtsProgressInfo | null) => void;
   onError?: (message: string) => void;
@@ -290,6 +351,7 @@ export function speakBlocks(params: {
     voiceProfiles = DEFAULT_VOICE_PROFILES,
     expressiveMode = true,
     onBlockStart,
+    onBlockComplete,
     onSynthesizing,
     onDownloadProgress,
     onError,
@@ -421,7 +483,7 @@ export function speakBlocks(params: {
       }
 
       onBlockStart?.(block.id);
-      await playWavBufferWithTimbre({
+      const completed = await playWavBufferWithTimbre({
         wavBuffer,
         gender: targetGender,
         rate,
@@ -430,7 +492,8 @@ export function speakBlocks(params: {
         sessionId,
       });
 
-      if (sessionId !== activeSpeechSession) return;
+      if (sessionId !== activeSpeechSession || !completed) return;
+      onBlockComplete?.(block.id);
       activePauseTimer = window.setTimeout(() => {
         void playIndex(idx + 1);
       }, profile.pauseMs);
@@ -452,4 +515,86 @@ export function speakBlocks(params: {
   };
 
   void playIndex(0);
+}
+
+export async function speakSingleBlockAwaitable(params: {
+  block: {
+    id: number;
+    text: string;
+    gender: SpeakerGender;
+    emotion?: EmotionTone;
+  };
+  lang: OcrLanguage;
+  voiceMode: VoiceMode;
+  rate: number;
+  voiceProfiles?: VoiceProfilesMap;
+  expressiveMode?: boolean;
+  onSynthesizing?: (active: boolean) => void;
+  onDownloadProgress?: (info: TtsProgressInfo | null) => void;
+  onStartSpeaking?: () => void;
+}): Promise<{ completed: boolean }> {
+  const {
+    block,
+    lang,
+    voiceMode,
+    rate,
+    voiceProfiles = DEFAULT_VOICE_PROFILES,
+    expressiveMode = true,
+    onSynthesizing,
+    onDownloadProgress,
+    onStartSpeaking,
+  } = params;
+
+  stopAllSpeech();
+  const sessionId = activeSpeechSession;
+  const controller = new AbortController();
+  activeAbortController = controller;
+
+  const targetGender: SpeakerGender =
+    voiceMode === 'female' ? 'female' : voiceMode === 'male' ? 'male' : block.gender;
+  const profile = voiceProfiles[targetGender] || DEFAULT_VOICE_PROFILES[targetGender];
+
+  onSynthesizing?.(true);
+  try {
+    const { route, wavBuffer } = await synthesizeBlockWav({
+      text: block.text,
+      gender: targetGender,
+      emotion: block.emotion,
+      lang,
+      rate,
+      profile,
+      expressiveMode,
+      signal: controller.signal,
+      onDownloadProgress: (info) => {
+        if (sessionId === activeSpeechSession) {
+          onDownloadProgress?.(info);
+        }
+      },
+    });
+    if (sessionId !== activeSpeechSession) return { completed: false };
+
+    onDownloadProgress?.(null);
+    onSynthesizing?.(false);
+    onStartSpeaking?.();
+
+    const completed = await playWavBufferWithTimbre({
+      wavBuffer,
+      gender: targetGender,
+      rate,
+      profile,
+      isSilero: route.kind === 'silero',
+      sessionId,
+    });
+    if (sessionId !== activeSpeechSession || !completed) {
+      return { completed: false };
+    }
+    return { completed: true };
+  } catch (err: unknown) {
+    onSynthesizing?.(false);
+    onDownloadProgress?.(null);
+    if (err instanceof DOMException && err.name === 'AbortError') {
+      return { completed: false };
+    }
+    throw err;
+  }
 }
