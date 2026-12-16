@@ -212,7 +212,7 @@ function rejoinSpacedCharacters(text: string): string {
 
 function cleanLine(raw: string, mode: PipelineMode): string {
   let s = rejoinSpacedCharacters(raw.replace(/\s+/g, ' ').trim());
-  s = s.replace(/^[БВГДЖЗЙКЛМНПРСТФХЦЧШ]{4,}\s+(?=\p{L})/u, '');
+  s = s.replace(/^(?:[БВГДЖЗЙКЛМНПРСТФХЦЧШЩЪЬ]{4,}|[АЕЁИОУЫЭЮЯ][БВГДЖЗЙКЛМНПРСТФХЦЧШЩЪЬ]{3,})\s+(?=\p{L})/u, '');
 
   const meaningfulShortTokens = new Set([
     'я', 'и', 'а', 'в', 'к', 'с', 'о', 'у', 'не', 'ни', 'но', 'на', 'по',
