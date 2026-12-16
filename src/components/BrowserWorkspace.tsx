@@ -98,6 +98,8 @@ export const BrowserWorkspace: React.FC<BrowserWorkspaceProps> = ({
   const [activeUrl, setActiveUrl] = useState('demo://manga');
   const [history, setHistory] = useState<string[]>(['demo://manga']);
   const [historyIdx, setHistoryIdx] = useState(0);
+  const historyRef = useRef(history);
+  const historyIdxRef = useRef(historyIdx);
   const [pageTitle, setPageTitle] = useState('Демо-портал веб-манги');
 
   // Persistent Bookmarks state
@@ -159,6 +161,9 @@ export const BrowserWorkspace: React.FC<BrowserWorkspaceProps> = ({
   const snipOverlayRef = useRef<HTMLDivElement | null>(null);
   const modalImgRef = useRef<HTMLImageElement | null>(null);
   const exportAbortRef = useRef<AbortController | null>(null);
+  const capturedPreviewUrlRef = useRef<string | null>(null);
+  const localVideoUrlRef = useRef<string | null>(null);
+  const screenStreamRef = useRef<MediaStream | null>(null);
 
   useEffect(() => {
     setOcrLang(settings.defaultOcrLang);
@@ -181,9 +186,16 @@ export const BrowserWorkspace: React.FC<BrowserWorkspaceProps> = ({
     return () => {
       stopAllSpeech();
       exportAbortRef.current?.abort();
-      if (capturedPreviewUrl) URL.revokeObjectURL(capturedPreviewUrl);
-      if (localVideoUrl) URL.revokeObjectURL(localVideoUrl);
-      screenStream?.getTracks().forEach((t) => t.stop());
+      if (capturedPreviewUrlRef.current) {
+        URL.revokeObjectURL(capturedPreviewUrlRef.current);
+        capturedPreviewUrlRef.current = null;
+      }
+      if (localVideoUrlRef.current) {
+        URL.revokeObjectURL(localVideoUrlRef.current);
+        localVideoUrlRef.current = null;
+      }
+      screenStreamRef.current?.getTracks().forEach((t) => t.stop());
+      screenStreamRef.current = null;
     };
   }, []);
 
@@ -231,7 +243,9 @@ export const BrowserWorkspace: React.FC<BrowserWorkspaceProps> = ({
     setBookmarkEditorOpen(false);
     if (subMode !== 'webpage') setSubMode('webpage');
     if (pushHistory) {
-      const next = [...history.slice(0, historyIdx + 1), normalized];
+      const next = [...historyRef.current.slice(0, historyIdxRef.current + 1), normalized];
+      historyRef.current = next;
+      historyIdxRef.current = next.length - 1;
       setHistory(next);
       setHistoryIdx(next.length - 1);
     }
@@ -342,10 +356,11 @@ export const BrowserWorkspace: React.FC<BrowserWorkspaceProps> = ({
     setErrorMsg(null);
     setOcrResult(null);
 
-    if (capturedPreviewUrl) {
-      URL.revokeObjectURL(capturedPreviewUrl);
+    if (capturedPreviewUrlRef.current) {
+      URL.revokeObjectURL(capturedPreviewUrlRef.current);
     }
     const nextUrl = URL.createObjectURL(blob);
+    capturedPreviewUrlRef.current = nextUrl;
     setCapturedPreviewUrl(nextUrl);
     setCapturedBlob(blob);
     setCapturedTitle(title);
@@ -405,12 +420,14 @@ export const BrowserWorkspace: React.FC<BrowserWorkspaceProps> = ({
       if (!nextUrl.startsWith('http://') && !nextUrl.startsWith('https://')) return;
       setActiveUrl(nextUrl);
       setUrlInput(nextUrl);
-      setHistory((previous) => {
-        if (previous[previous.length - 1] === nextUrl) return previous;
-        const next = [...previous.slice(0, historyIdx + 1), nextUrl];
+      const currentHistory = historyRef.current;
+      if (currentHistory[currentHistory.length - 1] !== nextUrl) {
+        const next = [...currentHistory.slice(0, historyIdxRef.current + 1), nextUrl];
+        historyRef.current = next;
+        historyIdxRef.current = next.length - 1;
+        setHistory(next);
         setHistoryIdx(next.length - 1);
-        return next;
-      });
+      }
       void fetchExtractedAssets(nextUrl);
     };
     const onTitle = (event: Event) => {
@@ -435,7 +452,7 @@ export const BrowserWorkspace: React.FC<BrowserWorkspaceProps> = ({
       view.removeEventListener('page-title-updated', onTitle);
       view.removeEventListener('did-fail-load', onFailure);
     };
-  }, [historyIdx, subMode]);
+  }, [subMode]);
 
   useEffect(() => {
     if (subMode !== 'webpage') return;
@@ -625,7 +642,10 @@ export const BrowserWorkspace: React.FC<BrowserWorkspaceProps> = ({
         video: true,
         audio: false,
       });
+      screenStreamRef.current?.getTracks().forEach((track) => track.stop());
+      screenStreamRef.current = stream;
       stream.getVideoTracks()[0]?.addEventListener('ended', () => {
+        if (screenStreamRef.current === stream) screenStreamRef.current = null;
         setScreenStream(null);
       });
       setScreenStream(stream);
@@ -996,9 +1016,9 @@ export const BrowserWorkspace: React.FC<BrowserWorkspaceProps> = ({
               disabled={historyIdx <= 0}
               onClick={() => {
                 const nextIdx = historyIdx - 1;
+                historyIdxRef.current = nextIdx;
                 setHistoryIdx(nextIdx);
-                const target = history[nextIdx];
-                setUrlInput(target);
+                const target = historyRef.current[nextIdx];
                 navigateTo(target, false);
               }}
               aria-label="Назад"
@@ -1011,11 +1031,10 @@ export const BrowserWorkspace: React.FC<BrowserWorkspaceProps> = ({
               disabled={historyIdx >= history.length - 1}
               onClick={() => {
                 const nextIdx = historyIdx + 1;
+                historyIdxRef.current = nextIdx;
                 setHistoryIdx(nextIdx);
-                const target = history[nextIdx];
-                setUrlInput(target);
-                setActiveUrl(target);
-                void fetchExtractedAssets(target);
+                const target = historyRef.current[nextIdx];
+                navigateTo(target, false);
               }}
               aria-label="Вперёд"
               className="flex h-9 w-9 items-center justify-center rounded-lg border border-[#E5E0D8] bg-[#F3EFE8] text-[#181615] disabled:opacity-40 dark:border-[#23262F] dark:bg-[#0D0E12] dark:text-[#F2EFE9]"
@@ -1322,9 +1341,13 @@ export const BrowserWorkspace: React.FC<BrowserWorkspaceProps> = ({
             onChange={(e) => {
               const f = e.target.files?.[0];
               if (!f) return;
-              if (localVideoUrl) URL.revokeObjectURL(localVideoUrl);
+              if (localVideoUrlRef.current) URL.revokeObjectURL(localVideoUrlRef.current);
+              screenStreamRef.current?.getTracks().forEach((track) => track.stop());
+              screenStreamRef.current = null;
               setScreenStream(null);
-              setLocalVideoUrl(URL.createObjectURL(f));
+              const nextVideoUrl = URL.createObjectURL(f);
+              localVideoUrlRef.current = nextVideoUrl;
+              setLocalVideoUrl(nextVideoUrl);
               e.target.value = '';
             }}
             className="hidden"
