@@ -212,6 +212,23 @@ function rejoinSpacedCharacters(text: string): string {
 
 function cleanLine(raw: string, mode: PipelineMode): string {
   let s = rejoinSpacedCharacters(raw.replace(/\s+/g, ' ').trim());
+  s = s.replace(/^[БВГДЖЗЙКЛМНПРСТФХЦЧШ]{4,}\s+(?=\p{L})/u, '');
+
+  const meaningfulShortTokens = new Set([
+    'я', 'и', 'а', 'в', 'к', 'с', 'о', 'у', 'не', 'ни', 'но', 'на', 'по',
+    'за', 'из', 'от', 'до', 'то', 'ли', 'же', 'он', 'мы', 'ты', 'вы',
+    'да', 'нет', 'ну', 'ах', 'ох', 'эх', 'ух', 'ой', 'ай',
+  ]);
+  const stripShortNoise = (value: string) =>
+    value
+      .split(/\s+/)
+      .filter((token) => {
+        const normalized = token.toLowerCase().replace(/^[^\p{L}]+|[^\p{L}]+$/gu, '');
+        const letterCount = (normalized.match(/\p{L}/gu) ?? []).length;
+        return letterCount > 2 || meaningfulShortTokens.has(normalized);
+      })
+      .join(' ');
+
   if (mode === 'legacy') {
     s = s.replace(/[|_~*=/\\^]/g, '');
     s = s.replace(/\.{2,}/g, '.').replace(/!{2,}/g, '!');
@@ -220,9 +237,9 @@ function cleanLine(raw: string, mode: PipelineMode): string {
       .split(/\s+/)
       .filter((w) => !(w.length === 1 && !allowed.has(w.toLowerCase())))
       .join(' ');
-    return s.trim();
+    return stripShortNoise(s.trim());
   }
-  return s.replace(/[|_~^]/g, '').replace(/\s+/g, ' ').trim();
+  return stripShortNoise(s.replace(/[|_~^]/g, '').replace(/\s+/g, ' ').trim());
 }
 
 interface RawBox {
@@ -666,7 +683,7 @@ function detectTextRoiCandidates(
       }
 
       // Dark caption box cell (white lettering on black/dark fill)
-      if (darkFrac >= 0.4 && brightPx >= 1 && maxLum - minLum >= 85) {
+      if (darkFrac >= 0.25 && brightPx >= 1 && maxLum - minLum >= 70) {
         darkBoxMask[cy * cols + cx] = 1;
         darkCellHits++;
       }
@@ -923,20 +940,29 @@ function prepareCleanBubbleCrop(
     const ch = c.maxY - c.minY + 1;
     const fillRatio = c.area / Math.max(1, cw * ch);
 
+    const edgeMargin = Math.max(4, Math.round(Math.min(w, h) * 0.06));
+    const nearOuterEdge =
+      c.minX <= edgeMargin ||
+      c.minY <= edgeMargin ||
+      c.maxX >= w - edgeMargin - 1 ||
+      c.maxY >= h - edgeMargin - 1;
+    const strokeThickness = c.area / Math.max(1, 2 * (cw + ch));
+    const isThinEdgeComponent =
+      c.touchesEdge && nearOuterEdge && fillRatio < 0.34 && strokeThickness <= 4.5;
+
     const isEnclosingRing =
+      isThinEdgeComponent &&
       w > 42 &&
       h > 32 &&
       cw >= w * 0.58 &&
-      ch >= h * 0.58 &&
-      fillRatio < 0.62;
+      ch >= h * 0.58;
 
     const isEdgeFrameOrSpikeWall =
-      c.touchesEdge &&
+      isThinEdgeComponent &&
       w > 42 &&
       h > 32 &&
       ((ch >= h * 0.48 && cw <= w * 0.35) ||
-        (cw >= w * 0.72 && ch >= h * 0.35) ||
-        (c.area > totalPx * 0.14 && fillRatio < 0.72));
+        (cw >= w * 0.72 && ch >= h * 0.35));
 
     if (isEnclosingRing || isEdgeFrameOrSpikeWall) {
       eraseCompIds.add(c.id);
@@ -958,7 +984,8 @@ function prepareCleanBubbleCrop(
     }
   }
 
-  // Paint stripped border components pure white + slightly boost remaining text contrast
+  // Paint only thin border components at the ROI edge; preserve central glyphs.
+  let remainingInkPixels = 0;
   for (let i = 0; i < totalPx; i++) {
     const idx = i * 4;
     if (eraseCompIds.has(compIds[i])) {
@@ -971,14 +998,18 @@ function prepareCleanBubbleCrop(
         d[idx] = 255;
         d[idx + 1] = 255;
         d[idx + 2] = 255;
+      } else {
+        remainingInkPixels++;
       }
     }
   }
-  rCtx.putImageData(imgData, 0, 0);
+  // If cleanup would erase all ink, keep the untouched original crop.
+  if (remainingInkPixels > 0) rCtx.putImageData(imgData, 0, 0);
 
   // Upscale small bubbles (< 120px height) and add generous white margin for Tesseract PSM 6
-  const cropScale = h < 120 ? Math.min(2.2, 130 / Math.max(20, h)) : 1.0;
   const pad = 26;
+  const requestedScale = h < 120 ? Math.min(2.2, 130 / Math.max(20, h)) : 1.0;
+  const cropScale = Math.min(requestedScale, (1100 - pad * 2) / Math.max(1, w));
   const outCrop = document.createElement('canvas');
   outCrop.width = Math.round(w * cropScale) + pad * 2;
   outCrop.height = Math.round(h * cropScale) + pad * 2;
@@ -1031,9 +1062,9 @@ function prepareUpscaledSliceForOcr(
   const clampedY1 = Math.min(height, Math.ceil(ry1));
   const sliceH = Math.max(32, clampedY1 - clampedY0);
 
-  // Upscale 1.4x..1.85x so small glyphs ("Ах", "Ощущения") stay crisp
-  const scale = width < 1350 ? Math.min(1.85, 2200 / Math.max(1, width)) : 1.4;
-  const outW = Math.round(width * scale);
+  // Keep every full-slice OCR image at or below 1100px wide for low-memory PCs.
+  const scale = Math.min(1.4, 1100 / Math.max(1, width));
+  const outW = Math.min(1100, Math.round(width * scale));
   const outH = Math.round(sliceH * scale);
 
   const normalCanvas = document.createElement('canvas');
@@ -1070,8 +1101,8 @@ function prepareUpscaledSliceForOcr(
     for (let cy = 0; cy < rows; cy++) {
       for (let cx = 0; cx < cols; cx++) {
         if (!darkCellMask[cy * cols + cx]) continue;
-        for (let dy = -3; dy <= 3; dy++) {
-          for (let dx = -3; dx <= 3; dx++) {
+        for (let dy = -6; dy <= 6; dy++) {
+          for (let dx = -5; dx <= 5; dx++) {
             const ny = cy + dy;
             const nx = cx + dx;
             if (ny >= 0 && ny < rows && nx >= 0 && nx < cols) {
@@ -1123,6 +1154,21 @@ function prepareUpscaledSliceForOcr(
   };
 }
 
+function constrainCanvasForOcr(
+  source: HTMLCanvasElement,
+  maxWidth = 1100
+): { canvas: HTMLCanvasElement; scale: number } {
+  if (source.width <= maxWidth) return { canvas: source, scale: 1 };
+  const scale = maxWidth / source.width;
+  const canvas = document.createElement('canvas');
+  canvas.width = maxWidth;
+  canvas.height = Math.max(1, Math.round(source.height * scale));
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return { canvas: source, scale: 1 };
+  ctx.drawImage(source, 0, 0, canvas.width, canvas.height);
+  return { canvas, scale };
+}
+
 export async function runComicOcr(params: {
   canvas: OcrCanvasSource;
   page: ComicPage;
@@ -1160,8 +1206,9 @@ export async function runComicOcr(params: {
               0.3 + ((i + 1) / page.bubbles.length) * 0.6
             );
             const { crop, offsetX, offsetY } = cropBubbleCanvas(source, bubble);
+            const { canvas: ocrCrop, scale: cropOcrScale } = constrainCanvasForOcr(crop);
             const result = await Promise.race([
-              worker.recognize(crop, {}, { blocks: true }),
+              worker.recognize(ocrCrop, {}, { blocks: true }),
               timeoutPromise(18000),
             ]);
 
@@ -1176,10 +1223,10 @@ export async function runComicOcr(params: {
                     text: cleaned,
                     confidence: line.confidence,
                     bbox: {
-                      x0: Math.max(0, offsetX + line.bbox.x0),
-                      y0: Math.max(0, offsetY + line.bbox.y0),
-                      x1: Math.min(srcW, offsetX + line.bbox.x1),
-                      y1: Math.min(srcH, offsetY + line.bbox.y1),
+                      x0: Math.max(0, offsetX + Math.round(line.bbox.x0 / cropOcrScale)),
+                      y0: Math.max(0, offsetY + Math.round(line.bbox.y0 / cropOcrScale)),
+                      x1: Math.min(srcW, offsetX + Math.round(line.bbox.x1 / cropOcrScale)),
+                      y1: Math.min(srcH, offsetY + Math.round(line.bbox.y1 / cropOcrScale)),
                     },
                     speakerName: bubble.speaker,
                     isNarrationBox: bubble.style === 'narration',
@@ -1274,6 +1321,15 @@ export async function runComicOcr(params: {
               ]);
 
               const roiGroupId = `roi-${rIdx}-${k}`;
+              const roiCenterX = (roi.x0 + roi.x1) / 2;
+              const roiCenterY = (roi.y0 + roi.y1) / 2;
+              const centeredHeaderCandidate =
+                lightRois.length === 1 &&
+                roi.x1 - roi.x0 >= normalCanvas.width * 0.28 &&
+                roi.y1 - roi.y0 <= normalCanvas.height * 0.18 &&
+                Math.abs(roiCenterX - normalCanvas.width / 2) <= normalCanvas.width * 0.18 &&
+                roiCenterY >= normalCanvas.height * 0.12 &&
+                roiCenterY <= normalCanvas.height * 0.88;
               for (const block of roiRes.data.blocks ?? []) {
                 for (const para of block.paragraphs) {
                   for (const line of para.lines) {
@@ -1284,7 +1340,7 @@ export async function runComicOcr(params: {
                       text: cleaned,
                       confidence: line.confidence,
                       frameKind: prepared.frameKind,
-                      isHeaderCandidate: prepared.isHeaderCandidate,
+                      isHeaderCandidate: prepared.isHeaderCandidate || centeredHeaderCandidate,
                       isNarrationBox: prepared.frameKind === 'rect_box',
                       roiGroupId,
                       bbox: {
@@ -1322,32 +1378,33 @@ export async function runComicOcr(params: {
             }
           }
 
-          // Pass 2: Whole-slice Sparse Text sweep catches any borderless floating text missed by ROIs
-          await worker.setParameters({ tessedit_pageseg_mode: PSM.SPARSE_TEXT });
-          const sparseRes = await Promise.race([
-            worker.recognize(normalCanvas, {}, { blocks: true }),
-            timeoutPromise(20000),
-          ]);
-
+          // Run the slower whole-slice sweep only when targeted ROIs found no text.
           const passA: RawBox[] = [];
-          for (const block of sparseRes.data.blocks ?? []) {
-            for (const para of block.paragraphs) {
-              for (const line of para.lines) {
-                const cleaned = cleanLine(line.text, mode);
-                if (!isValidComicText(cleaned)) continue;
-                if (line.confidence < 34) continue;
-                const y0Doc = Math.max(0, offsetY + Math.round(line.bbox.y0 / scale));
-                passA.push({
-                  text: cleaned,
-                  confidence: line.confidence,
-                  isHeaderCandidate: y0Doc < Math.min(220, srcH * 0.12),
-                  bbox: {
-                    x0: Math.max(0, Math.round(line.bbox.x0 / scale)),
-                    y0: y0Doc,
-                    x1: Math.min(srcW, Math.round(line.bbox.x1 / scale)),
-                    y1: Math.min(srcH, offsetY + Math.round(line.bbox.y1 / scale)),
-                  },
-                });
+          if (roiBoxes.length === 0) {
+            await worker.setParameters({ tessedit_pageseg_mode: PSM.SPARSE_TEXT });
+            const sparseRes = await Promise.race([
+              worker.recognize(normalCanvas, {}, { blocks: true }),
+              timeoutPromise(12000),
+            ]);
+            for (const block of sparseRes.data.blocks ?? []) {
+              for (const para of block.paragraphs) {
+                for (const line of para.lines) {
+                  const cleaned = cleanLine(line.text, mode);
+                  if (!isValidComicText(cleaned)) continue;
+                  if (line.confidence < 34) continue;
+                  const y0Doc = Math.max(0, offsetY + Math.round(line.bbox.y0 / scale));
+                  passA.push({
+                    text: cleaned,
+                    confidence: line.confidence,
+                    isHeaderCandidate: y0Doc < Math.min(220, srcH * 0.12),
+                    bbox: {
+                      x0: Math.max(0, Math.round(line.bbox.x0 / scale)),
+                      y0: y0Doc,
+                      x1: Math.min(srcW, Math.round(line.bbox.x1 / scale)),
+                      y1: Math.min(srcH, offsetY + Math.round(line.bbox.y1 / scale)),
+                    },
+                  });
+                }
               }
             }
           }
@@ -1373,6 +1430,7 @@ export async function runComicOcr(params: {
                     confidence: line.confidence,
                     isNarrationBox: true,
                     frameKind: 'dark_box',
+                    roiGroupId: `dark-${rIdx}`,
                     bbox: {
                       x0: Math.max(0, Math.round(line.bbox.x0 / scale)),
                       y0: Math.max(0, offsetY + Math.round(line.bbox.y0 / scale)),

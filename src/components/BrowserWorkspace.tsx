@@ -168,6 +168,20 @@ const BrowserWorkspaceContent: React.FC<BrowserWorkspaceProps> = ({
   const localVideoUrlRef = useRef<string | null>(null);
   const screenStreamRef = useRef<MediaStream | null>(null);
   const captureSessionRef = useRef(0);
+  const [liveCaptureActive, setLiveCaptureActive] = useState(false);
+  const liveCaptureActiveRef = useRef(false);
+  const liveCaptureRunIdRef = useRef(0);
+  const liveCaptureInFlightRef = useRef(false);
+  const liveFrameHashRef = useRef('');
+  const liveReadPhrasesRef = useRef<Set<string>>(new Set());
+  const liveSpeechQueueRef = useRef<OcrGroupedBlock[]>([]);
+  const liveSpeakingRef = useRef(false);
+  const livePrefsRef = useRef({
+    settings, voiceProfiles, activeUrl, pageTitle, subMode, webviewReady, webviewLoading, direction,
+  });
+  livePrefsRef.current = {
+    settings, voiceProfiles, activeUrl, pageTitle, subMode, webviewReady, webviewLoading, direction,
+  };
 
   const handleWebviewDomReady = useCallback(() => {
     setWebviewReady(true);
@@ -191,6 +205,11 @@ const BrowserWorkspaceContent: React.FC<BrowserWorkspaceProps> = ({
 
   const resetCapturedState = () => {
     captureSessionRef.current += 1;
+    liveCaptureRunIdRef.current += 1;
+    liveFrameHashRef.current = '';
+    liveReadPhrasesRef.current.clear();
+    liveSpeechQueueRef.current = [];
+    liveSpeakingRef.current = false;
     stopAllSpeech();
     setOcrResult(null);
     setSpeakingBlockId(null);
@@ -527,6 +546,199 @@ const BrowserWorkspaceContent: React.FC<BrowserWorkspaceProps> = ({
       setPageError(err instanceof Error ? err.message : 'Встроенный браузер ещё не готов.');
     }
   }, [subMode, webviewReady, activeUrl]);
+
+  const drainLiveSpeechQueue = useCallback(() => {
+    if (!liveCaptureActiveRef.current || liveSpeakingRef.current) return;
+    const blocks = liveSpeechQueueRef.current.splice(0, 10);
+    if (blocks.length === 0) return;
+
+    const runId = liveCaptureRunIdRef.current;
+    const prefs = livePrefsRef.current;
+    liveSpeakingRef.current = true;
+    speakBlocks({
+      blocks,
+      lang: 'rus',
+      voiceMode: prefs.settings.voiceMode,
+      rate: prefs.settings.speechRate,
+      voiceProfiles: prefs.voiceProfiles,
+      expressiveMode: prefs.settings.expressiveMode,
+      onBlockStart: (id) => {
+        if (runId === liveCaptureRunIdRef.current) setSpeakingBlockId(id);
+      },
+      onSynthesizing: (id) => {
+        if (runId === liveCaptureRunIdRef.current) setSynthesizingBlockId(id);
+      },
+      onDownloadProgress: (info) => {
+        if (runId === liveCaptureRunIdRef.current) setDownloadProgress(info);
+      },
+      onError: (message) => {
+        if (runId === liveCaptureRunIdRef.current) setErrorMsg(message);
+      },
+      onFinish: () => {
+        if (runId !== liveCaptureRunIdRef.current) return;
+        liveSpeakingRef.current = false;
+        setSpeakingBlockId(null);
+        setSynthesizingBlockId(null);
+        setDownloadProgress(null);
+        if (liveSpeechQueueRef.current.length > 0) {
+          drainLiveSpeechQueue();
+        } else {
+          setStatusMessage('Live: ожидаю следующий кадр со страницы.');
+        }
+      },
+    });
+  }, []);
+
+  const captureLiveFrame = useCallback(async () => {
+    const runId = liveCaptureRunIdRef.current;
+    const prefs = livePrefsRef.current;
+    if (
+      !liveCaptureActiveRef.current ||
+      prefs.subMode !== 'webpage' ||
+      !prefs.webviewReady ||
+      prefs.webviewLoading ||
+      liveCaptureInFlightRef.current
+    ) return;
+
+    const view = webviewRef.current;
+    if (!view || !window.mangaReader) return;
+    liveCaptureInFlightRef.current = true;
+    try {
+      const dataUrl = await window.mangaReader.captureWebview(view.getWebContentsId());
+      if (runId !== liveCaptureRunIdRef.current || !liveCaptureActiveRef.current) return;
+
+      const image = await new Promise<HTMLImageElement>((resolve, reject) => {
+        const loaded = new Image();
+        loaded.onload = () => resolve(loaded);
+        loaded.onerror = () => reject(new Error('Не удалось декодировать кадр браузера.'));
+        loaded.src = dataUrl;
+      });
+      const canvas = document.createElement('canvas');
+      canvas.width = image.naturalWidth;
+      canvas.height = image.naturalHeight;
+      const context = canvas.getContext('2d');
+      if (!context || !canvas.width || !canvas.height) return;
+      context.drawImage(image, 0, 0);
+
+      const thumbnail = document.createElement('canvas');
+      thumbnail.width = 48;
+      thumbnail.height = 48;
+      const thumbnailContext = thumbnail.getContext('2d');
+      if (!thumbnailContext) return;
+      thumbnailContext.drawImage(canvas, 0, 0, 48, 48);
+      const pixels = thumbnailContext.getImageData(0, 0, 48, 48).data;
+      let hash = 2166136261;
+      for (let i = 0; i < pixels.length; i += 16) {
+        hash = Math.imul(hash ^ pixels[i], 16777619);
+        hash = Math.imul(hash ^ pixels[i + 1], 16777619);
+        hash = Math.imul(hash ^ pixels[i + 2], 16777619);
+      }
+      const frameHash = `${canvas.width}x${canvas.height}:${hash >>> 0}`;
+      if (frameHash === liveFrameHashRef.current) return;
+      liveFrameHashRef.current = frameHash;
+
+      setStatusMessage('Live: экран изменился, распознавание текста...');
+      setIsScanning(true);
+      setScanProgress(0.1);
+      const result = await runComicOcr({
+        canvas,
+        page: {
+          id: `live-${runId}-${Date.now()}`,
+          title: prefs.pageTitle || prefs.activeUrl,
+          imageSrc: '',
+          caption: 'Живой захват из браузера',
+        },
+        lang: 'rus',
+        direction: prefs.direction,
+        mode: prefs.settings.pipelineMode,
+        onProgress: (status, progress) => {
+          if (runId !== liveCaptureRunIdRef.current) return;
+          setStatusMessage(`Live: ${status}`);
+          setScanProgress(progress);
+        },
+      });
+      if (runId !== liveCaptureRunIdRef.current || !liveCaptureActiveRef.current) return;
+
+      setOcrResult(result);
+      const unseenBlocks: OcrGroupedBlock[] = [];
+      for (const block of result.groupedBlocks) {
+        const phraseKey = block.text
+          .toLocaleLowerCase('ru-RU')
+          .replace(/[^\p{L}\p{N}]+/gu, ' ')
+          .trim();
+        if (!phraseKey || liveReadPhrasesRef.current.has(phraseKey)) continue;
+        liveReadPhrasesRef.current.add(phraseKey);
+        unseenBlocks.push(block);
+        if (liveReadPhrasesRef.current.size > 1200) {
+          const oldest = liveReadPhrasesRef.current.values().next().value;
+          if (oldest) liveReadPhrasesRef.current.delete(oldest);
+        }
+      }
+
+      if (unseenBlocks.length > 0) {
+        liveSpeechQueueRef.current.push(...unseenBlocks);
+        if (liveSpeechQueueRef.current.length > 120) {
+          liveSpeechQueueRef.current.splice(0, liveSpeechQueueRef.current.length - 120);
+        }
+        setStatusMessage(`Live: добавлено новых реплик — ${unseenBlocks.length}.`);
+        drainLiveSpeechQueue();
+      } else {
+        setStatusMessage('Live: новых реплик нет, повторы пропущены.');
+      }
+    } catch (err: unknown) {
+      if (runId === liveCaptureRunIdRef.current) {
+        setErrorMsg(err instanceof Error ? err.message : 'Ошибка живого захвата экрана.');
+      }
+    } finally {
+      liveCaptureInFlightRef.current = false;
+      if (runId === liveCaptureRunIdRef.current) setIsScanning(false);
+    }
+  }, [drainLiveSpeechQueue]);
+
+  const handleToggleLiveCapture = () => {
+    if (liveCaptureActiveRef.current) {
+      liveCaptureActiveRef.current = false;
+      liveCaptureRunIdRef.current += 1;
+      liveSpeechQueueRef.current = [];
+      liveSpeakingRef.current = false;
+      setLiveCaptureActive(false);
+      stopAllSpeech();
+      setSpeakingBlockId(null);
+      setSynthesizingBlockId(null);
+      setDownloadProgress(null);
+      setIsScanning(false);
+      setStatusMessage('Live: пауза.');
+      return;
+    }
+
+    liveCaptureRunIdRef.current += 1;
+    liveCaptureActiveRef.current = true;
+    liveFrameHashRef.current = '';
+    setLiveCaptureActive(true);
+    setErrorMsg(null);
+    setStatusMessage('Live: запуск автоматического чтения...');
+    if (subMode !== 'webpage') setSubMode('webpage');
+  };
+
+  useEffect(() => {
+    if (!liveCaptureActive || subMode !== 'webpage' || !webviewReady) return;
+    const view = webviewRef.current;
+    if (!view) return;
+    const wakeCapture = () => { void captureLiveFrame(); };
+    view.addEventListener('scroll', wakeCapture, { passive: true });
+    view.addEventListener('did-navigate', wakeCapture);
+    view.addEventListener('did-navigate-in-page', wakeCapture);
+    view.addEventListener('did-stop-loading', wakeCapture);
+    const intervalId = window.setInterval(wakeCapture, 1500);
+    wakeCapture();
+    return () => {
+      view.removeEventListener('scroll', wakeCapture);
+      view.removeEventListener('did-navigate', wakeCapture);
+      view.removeEventListener('did-navigate-in-page', wakeCapture);
+      view.removeEventListener('did-stop-loading', wakeCapture);
+      window.clearInterval(intervalId);
+    };
+  }, [liveCaptureActive, subMode, webviewReady, webviewLoading, captureLiveFrame]);
 
   const runOcrAndSpeak = async (
     canvasOverride?: HTMLCanvasElement,
@@ -865,6 +1077,20 @@ const BrowserWorkspaceContent: React.FC<BrowserWorkspaceProps> = ({
           >
             <MousePointerClick className="h-3.5 w-3.5 shrink-0" />
             <span>Снять и прочитать видимый экран</span>
+          </button>
+
+          <button
+            type="button"
+            aria-pressed={liveCaptureActive}
+            onClick={handleToggleLiveCapture}
+            className={`flex items-center gap-2 rounded-lg border px-3 py-2 text-xs font-medium transition-colors ${
+              liveCaptureActive
+                ? 'border-[#D9381E] bg-[#D9381E] text-white'
+                : 'border-[#E5E0D8] bg-[#F3EFE8] text-[#181615] hover:bg-[#EBE6DC] dark:border-[#23262F] dark:bg-[#0D0E12] dark:text-[#F2EFE9]'
+            }`}
+          >
+            {liveCaptureActive ? <Square className="h-3.5 w-3.5 shrink-0" /> : <ScanText className="h-3.5 w-3.5 shrink-0" />}
+            <span>Авточтение экрана (Live) · {liveCaptureActive ? 'Пауза' : 'Старт'}</span>
           </button>
 
           <button

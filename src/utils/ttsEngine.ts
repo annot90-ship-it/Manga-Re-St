@@ -77,6 +77,12 @@ export function acquireTtsAudioTap(): {
   };
 }
 
+function normalizeSileroSpeed(rate: number, profile: VoiceRoleProfile): number {
+  const requestedRate = (Number.isFinite(rate) ? rate : 1) *
+    (Number.isFinite(profile.speed) ? profile.speed : 1);
+  return Math.max(0.85, Math.min(1.25, requestedRate));
+}
+
 function clearPendingTimer(): void {
   if (activePauseTimer !== null) {
     window.clearTimeout(activePauseTimer);
@@ -290,7 +296,7 @@ export async function synthesizeBlockWav(params: {
   const speechText = prepareSpeechText(text);
   if (!speechText) throw new Error('В реплике нет текста для озвучивания.');
   const wavBuffer = await synthesizeOfflineSileroWav({
-    speaker: route.speaker, text: speechText, emotion, expressiveMode, speed: rate * profile.speed,
+    speaker: route.speaker, text: speechText, emotion, expressiveMode, speed: normalizeSileroSpeed(rate, profile),
     pitchFactor: profile.pitch, expressiveness: profile.expressiveness, pauseMs: profile.pauseMs,
     signal, onDownloadProgress,
   });
@@ -344,11 +350,13 @@ export function speakBlocks(params: {
   activeAbortController = controller;
 
   const resolveTargetGender = (blockGender: SpeakerGender): SpeakerGender =>
-    voiceMode === 'female'
-      ? 'female'
-      : voiceMode === 'male'
-        ? 'male'
-        : blockGender;
+    blockGender === 'neutral'
+      ? 'neutral'
+      : voiceMode === 'female'
+        ? 'female'
+        : voiceMode === 'male'
+          ? 'male'
+          : blockGender;
 
   const wavCacheMap = new Map<number, Promise<ArrayBuffer>>();
 
@@ -374,7 +382,7 @@ export function speakBlocks(params: {
       const speechText = prepareSpeechText(b.text);
       const task = synthesizeOfflineSileroWav({
         speaker: route.speaker, text: speechText, emotion: b.emotion || 'calm', expressiveMode,
-        speed: rate * profile.speed, pitchFactor: profile.pitch, expressiveness: profile.expressiveness,
+        speed: normalizeSileroSpeed(rate, profile), pitchFactor: profile.pitch, expressiveness: profile.expressiveness,
         pauseMs: profile.pauseMs, signal: controller.signal, onDownloadProgress: progressCb,
       });
 
@@ -498,7 +506,13 @@ export async function speakSingleBlockAwaitable(params: {
   activeAbortController = controller;
 
   const targetGender: SpeakerGender =
-    voiceMode === 'female' ? 'female' : voiceMode === 'male' ? 'male' : block.gender;
+    block.gender === 'neutral'
+      ? 'neutral'
+      : voiceMode === 'female'
+        ? 'female'
+        : voiceMode === 'male'
+          ? 'male'
+          : block.gender;
   const profile = voiceProfiles[targetGender] || DEFAULT_VOICE_PROFILES[targetGender];
 
   onSynthesizing?.(true);
@@ -567,7 +581,13 @@ export function prefetchBlockWav(params: {
     expressiveMode = true,
   } = params;
   const targetGender: SpeakerGender =
-    voiceMode === 'female' ? 'female' : voiceMode === 'male' ? 'male' : block.gender;
+    block.gender === 'neutral'
+      ? 'neutral'
+      : voiceMode === 'female'
+        ? 'female'
+        : voiceMode === 'male'
+          ? 'male'
+          : block.gender;
   const profile = voiceProfiles[targetGender] || DEFAULT_VOICE_PROFILES[targetGender];
   void synthesizeBlockWav({
     text: block.text,

@@ -298,15 +298,15 @@ export function analyzeDialogueLine(params: {
     }
   }
 
-  // 6. Dialogue turn-taking alternation only inside real speech/spiky bubbles
+  // 6. Keep an ambiguous character voice stable across adjacent speech bubbles.
   const isCharacterBubble = frameKind === 'speech' || frameKind === 'spiky';
   if (isCharacterBubble && !hasFirstPersonPronoun && Math.abs(femaleScore - maleScore) < 0.5) {
     if (previousGender === 'female') {
-      maleScore += 1.2;
-      reasons.push('смена реплики диалога (после ж.р.)');
-    } else if (previousGender === 'male') {
       femaleScore += 1.2;
-      reasons.push('смена реплики диалога (после м.р.)');
+      reasons.push('сохранение женского голоса персонажа');
+    } else if (previousGender === 'male') {
+      maleScore += 1.2;
+      reasons.push('сохранение мужского голоса персонажа');
     }
   }
 

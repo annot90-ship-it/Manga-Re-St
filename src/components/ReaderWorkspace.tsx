@@ -366,6 +366,33 @@ export const ReaderWorkspace: React.FC<ReaderWorkspaceProps> = ({
     }
   }, [seriesList]);
 
+  // A new series or newly uploaded pages invalidates the previous live-reading session.
+  useEffect(() => {
+    setLiveReadingActive(false);
+    liveReadingRef.current = false;
+    liveWakeupRef.current?.();
+    setAutoScrollActive(false);
+    autoScrollRef.current = false;
+    stopAllSpeech();
+    activeLiveBlockRef.current = null;
+    isSpeakingNowRef.current = false;
+    pendingVisibleUnreadRef.current = false;
+    ocrCacheRef.current.clear();
+    scannedBandsRef.current.clear();
+    ocrCacheOrderRef.current.clear();
+    bandInFlightRef.current.clear();
+    readBlockKeysRef.current.clear();
+    pageVersionsRef.current.clear();
+    setReadMemoryCount(0);
+    setOcrResult(null);
+    setSpeakingBlockId(null);
+    setSynthesizingBlockId(null);
+    setDownloadProgress(null);
+    setIsScanning(false);
+    setScanProgress(0);
+    setScanStatus('Готово к чтению и озвучке');
+  }, [activeSeries?.id, activeSeries?.pages.length]);
+
   // Keep viewport width measured cleanly for crisp zoom scaling
   useEffect(() => {
     const el = viewportRef.current;
