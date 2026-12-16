@@ -176,19 +176,20 @@ function isValidComicText(text: string): boolean {
   const trimmed = text.trim();
   if (!trimmed) return false;
   const letters = trimmed.match(/\p{L}/gu) ?? [];
-  if (letters.length < 2) return false;
+  const alphanumeric = trimmed.match(/[\p{L}\p{N}]/gu) ?? [];
+  if (alphanumeric.length < 2) return false;
 
   // Strip normal punctuation so short bubbles like "АХ..." or "ДА?!" are NOT rejected
   const nonSpace = trimmed.replace(/\s+/g, '');
   const withoutPunct = nonSpace.replace(/[.,!?;:…—–\-'"«»„“”()[\]]/g, '');
   if (!withoutPunct) return false;
-  const letterRatio = letters.length / Math.max(1, withoutPunct.length);
-  if (letterRatio < 0.45) return false;
+  const alphanumericRatio = alphanumeric.length / Math.max(1, withoutPunct.length);
+  if (alphanumericRatio < 0.45) return false;
 
   // Reject pure vertical line / screentone artifacts like "III", "lll", "|||"
   if (
     letters.length <= 4 &&
-    /^[Il|!1.;:,_-]+$/i.test(nonSpace) &&
+    /^[Il|!.;:,_-]+$/i.test(nonSpace) &&
     !/^(иль|или|ли)$/i.test(nonSpace)
   ) {
     return false;
@@ -225,7 +226,8 @@ function cleanLine(raw: string, mode: PipelineMode): string {
       .filter((token) => {
         const normalized = token.toLowerCase().replace(/^[^\p{L}]+|[^\p{L}]+$/gu, '');
         const letterCount = (normalized.match(/\p{L}/gu) ?? []).length;
-        return letterCount > 2 || meaningfulShortTokens.has(normalized);
+        const digitCount = (normalized.match(/\p{N}/gu) ?? []).length;
+        return letterCount > 2 || digitCount > 0 || meaningfulShortTokens.has(normalized);
       })
       .join(' ');
 
@@ -647,6 +649,7 @@ function detectTextRoiCandidates(
       const pxEnd = Math.min(outW, pxStart + cell);
 
       let darkPx = 0;
+      let textInkPx = 0;
       let brightPx = 0;
       let veryBrightPx = 0;
       let minLum = 255;
@@ -661,6 +664,7 @@ function detectTextRoiCandidates(
           if (lum < minLum) minLum = lum;
           if (lum > maxLum) maxLum = lum;
           if (lum < 120) darkPx++;
+          if (lum < 175) textInkPx++;
           if (lum > 175) brightPx++;
           if (lum > 205) veryBrightPx++;
           samples++;
@@ -669,14 +673,15 @@ function detectTextRoiCandidates(
 
       if (samples === 0) continue;
       const darkFrac = darkPx / samples;
+      const textInkFrac = textInkPx / samples;
       const brightFrac = brightPx / samples;
 
       // Light-paper text stroke cell (dark ink on bright paper, excluding solid black fills)
       if (
         brightFrac >= 0.22 &&
         veryBrightPx >= 1 &&
-        darkFrac >= 0.06 &&
-        darkFrac <= 0.72 &&
+        textInkFrac >= 0.06 &&
+        textInkFrac <= 0.72 &&
         maxLum - minLum >= 70
       ) {
         lightTextMask[cy * cols + cx] = 1;
@@ -932,10 +937,16 @@ function prepareCleanBubbleCrop(
   }
 
   // Classify bubble frame geometry & strip outer border rings / starburst spikes
-  let frameKind: BubbleFrameKind = 'speech';
+  const roiCenterX = (roi.x0 + roi.x1) / 2;
+  const isLargeCenteredHeader =
+    w > sliceWidth * 0.28 &&
+    h < sliceHeight * 0.18 &&
+    Math.abs(roiCenterX - sliceWidth / 2) <= sliceWidth * 0.18;
+  let frameKind: BubbleFrameKind = isLargeCenteredHeader ? 'title_banner' : 'speech';
   const eraseCompIds = new Set<number>();
 
-  for (const c of comps) {
+  if (!isLargeCenteredHeader) {
+    for (const c of comps) {
     const cw = c.maxX - c.minX + 1;
     const ch = c.maxY - c.minY + 1;
     const fillRatio = c.area / Math.max(1, cw * ch);
@@ -971,6 +982,7 @@ function prepareCleanBubbleCrop(
       } else if (c.area / Math.max(1, cw + ch) > 5.2 && isEnclosingRing) {
         frameKind = 'spiky';
       }
+    }
     }
   }
 
@@ -1009,7 +1021,7 @@ function prepareCleanBubbleCrop(
   // Upscale small bubbles (< 120px height) and add generous white margin for Tesseract PSM 6
   const pad = 26;
   const requestedScale = h < 120 ? Math.min(2.2, 130 / Math.max(20, h)) : 1.0;
-  const cropScale = Math.min(requestedScale, (1100 - pad * 2) / Math.max(1, w));
+  const cropScale = Math.min(requestedScale, (1500 - pad * 2) / Math.max(1, w));
   const outCrop = document.createElement('canvas');
   outCrop.width = Math.round(w * cropScale) + pad * 2;
   outCrop.height = Math.round(h * cropScale) + pad * 2;
@@ -1062,9 +1074,9 @@ function prepareUpscaledSliceForOcr(
   const clampedY1 = Math.min(height, Math.ceil(ry1));
   const sliceH = Math.max(32, clampedY1 - clampedY0);
 
-  // Keep every full-slice OCR image at or below 1100px wide for low-memory PCs.
-  const scale = Math.min(1.4, 1100 / Math.max(1, width));
-  const outW = Math.min(1100, Math.round(width * scale));
+  // Keep OCR slices at or below 1500px while retaining upscaling for smaller images.
+  const scale = Math.min(1.4, 1500 / Math.max(1, width));
+  const outW = Math.min(1500, Math.round(width * scale));
   const outH = Math.round(sliceH * scale);
 
   const normalCanvas = document.createElement('canvas');
@@ -1156,7 +1168,7 @@ function prepareUpscaledSliceForOcr(
 
 function constrainCanvasForOcr(
   source: HTMLCanvasElement,
-  maxWidth = 1100
+  maxWidth = 1500
 ): { canvas: HTMLCanvasElement; scale: number } {
   if (source.width <= maxWidth) return { canvas: source, scale: 1 };
   const scale = maxWidth / source.width;

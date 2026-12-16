@@ -50,7 +50,7 @@ export const DEFAULT_VOICE_PROFILES: VoiceProfilesMap = {
     roomMixPct: 6,
   },
   neutral: {
-    source: 'xenia',
+    source: 'eugene',
     speed: 0.94,
     pitch: 0.95,
     bassDb: 3.8,
@@ -84,7 +84,7 @@ export const VOICE_ROLE_META: VoiceRoleMetaInfo[] = [
   {
     gender: 'neutral',
     title: 'Рассказчик',
-    subtitle: 'Silero v5 RU · Xenia',
+    subtitle: 'Silero v5 RU · Eugene (по умолчанию)',
     sampleText:
       'Глава четырнадцатая. За пять минут до заката над древним городом сгустились сумерки.',
   },
@@ -98,8 +98,8 @@ export const VOICE_SOURCE_OPTIONS: { value: VoiceSourceId; label: string; gender
   { value: 'xenia', label: 'Xenia · рассказчик', gender: 'neutral' },
 ];
 
-const STORAGE_KEY = 'mangareader_voice_profiles_v4';
-const LEGACY_STORAGE_KEYS = ['mangareader_voice_profiles_v3', 'mangareader_voice_profiles_v2', 'mangareader_voice_profiles_v1'];
+const STORAGE_KEY = 'mangareader_voice_profiles_v5';
+const LEGACY_STORAGE_KEYS = ['mangareader_voice_profiles_v4', 'mangareader_voice_profiles_v3', 'mangareader_voice_profiles_v2', 'mangareader_voice_profiles_v1'];
 
 function clamp(val: number, min: number, max: number, fallback: number): number {
   return Number.isFinite(val) ? Math.max(min, Math.min(max, val)) : fallback;
@@ -114,7 +114,7 @@ function sanitizeRoleProfile(
   const validSources: Record<SpeakerGender, VoiceSourceId[]> = {
     female: ['baya', 'kseniya'],
     male: ['eugene', 'aidar'],
-    neutral: ['xenia'],
+    neutral: ['baya', 'kseniya', 'eugene', 'aidar', 'xenia'],
   };
   const resolvedSource = validSources[gender].includes(raw.source as VoiceSourceId)
     ? (raw.source as VoiceSourceId)
@@ -169,10 +169,14 @@ export function loadVoiceProfiles(): VoiceProfilesMap {
     }
     const parsed = JSON.parse(legacyStr) as Partial<VoiceProfilesMap>;
     const migratedFemale = sanitizeRoleProfile(parsed.female, DEFAULT_VOICE_PROFILES.female, 'female');
+    const migratedNeutral =
+      parsed.neutral?.source === 'xenia'
+        ? { ...parsed.neutral, source: 'eugene' as const }
+        : parsed.neutral;
     const migrated: VoiceProfilesMap = {
       female: migratedFemale,
       male: sanitizeRoleProfile(parsed.male, DEFAULT_VOICE_PROFILES.male, 'male'),
-      neutral: sanitizeRoleProfile(parsed.neutral, DEFAULT_VOICE_PROFILES.neutral, 'neutral'),
+      neutral: sanitizeRoleProfile(migratedNeutral, DEFAULT_VOICE_PROFILES.neutral, 'neutral'),
     };
     window.localStorage.setItem(STORAGE_KEY, JSON.stringify(migrated));
     return migrated;

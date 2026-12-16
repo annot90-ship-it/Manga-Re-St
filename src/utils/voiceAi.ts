@@ -54,6 +54,8 @@ const FEMALE_STRONG = [
   'сама', 'одна', 'моя', 'девочка', 'девушка', 'подруга', 'госпожа',
 ];
 
+const FEMALE_VERB_ENDING_RE = /(?:лась|ала|яла|ила|ела|ыла|ула|шла|рла|зла|жла|кла|бла|вла|гла|пла|дла|мла|нла|сла|фла|хла|чла|щла)$/u;
+
 const MALE_STRONG = [
   'сказал', 'подумал', 'сделал', 'ответил', 'спросил', 'улыбнулся',
   'посмотрел', 'решил', 'прошептал', 'крикнул', 'был', 'думал',
@@ -158,14 +160,16 @@ export function analyzeDialogueLine(params: {
   const hasFirstPersonPronoun = FIRST_PERSON_PRONOUN_RE.test(cleanLower);
 
   if (mode === 'legacy') {
-    const hasF =
-      words.some((w) => LEGACY_FEMALE.has(w)) ||
-      (hasFirstPersonPronoun && words.some((w) => w.endsWith('ла') || w.endsWith('лась')));
+    const hasF = words.some((w) =>
+      LEGACY_FEMALE.has(w) ||
+      FEMALE_STRONG.includes(w) ||
+      FEMALE_NAMES.includes(w) ||
+      (w.length >= 6 && FEMALE_VERB_ENDING_RE.test(w))
+    );
     const hasM =
-      words.some((w) => LEGACY_MALE.has(w)) ||
+      words.some((w) => LEGACY_MALE.has(w) || MALE_STRONG.includes(w)) ||
       (hasFirstPersonPronoun && words.some((w) => w.endsWith('л') || w.endsWith('лся')));
-    const gender: SpeakerGender =
-      hasF && !hasM ? 'female' : hasM && !hasF ? 'male' : 'neutral';
+    const gender: SpeakerGender = hasF && !hasM ? 'female' : 'male';
     return {
       gender,
       emotion: 'calm',
@@ -185,6 +189,7 @@ export function analyzeDialogueLine(params: {
   const hasPersonalSpeech =
     FIRST_SECOND_PERSON_RE.test(cleanLower) || /[«"„]/.test(trimmed);
   const hasThirdPersonProse = THIRD_PERSON_PROSE_RE.test(cleanLower);
+  const isCharacterBubble = frameKind === 'speech' || frameKind === 'spiky';
 
   // 1. Explicit speaker name clue if annotated
   if (speakerName) {
@@ -249,7 +254,7 @@ export function analyzeDialogueLine(params: {
   }
 
   // 4. Narrative 3rd-person prose without 1st/2nd person dialogue markers -> Narrator
-  if (!hasPersonalSpeech && hasThirdPersonProse && !trimmed.includes('?')) {
+  if (!isCharacterBubble && !hasPersonalSpeech && hasThirdPersonProse && !trimmed.includes('?')) {
     return {
       gender: 'neutral',
       emotion: 'narration',
@@ -267,7 +272,8 @@ export function analyzeDialogueLine(params: {
     const w = words[i];
     const prev = i > 0 ? words[i - 1] : '';
 
-    if (FEMALE_STRONG.includes(w)) {
+    if (FEMALE_STRONG.includes(w) || FEMALE_NAMES.includes(w) ||
+      (w.length >= 6 && FEMALE_VERB_ENDING_RE.test(w))) {
       const weight = hasFirstPersonPronoun ? 3.5 : prev === 'я' ? 3.5 : prev === 'ты' ? 1.0 : 2.1;
       femaleScore += weight;
       reasons.push(`маркер «${w}»`);
@@ -298,32 +304,26 @@ export function analyzeDialogueLine(params: {
     }
   }
 
-  // 6. Keep an ambiguous character voice stable across adjacent speech bubbles.
-  const isCharacterBubble = frameKind === 'speech' || frameKind === 'spiky';
-  if (isCharacterBubble && !hasFirstPersonPronoun && Math.abs(femaleScore - maleScore) < 0.5) {
-    if (previousGender === 'female') {
-      femaleScore += 1.2;
-      reasons.push('сохранение женского голоса персонажа');
-    } else if (previousGender === 'male') {
-      maleScore += 1.2;
-      reasons.push('сохранение мужского голоса персонажа');
-    }
+  // 6. Only infer female from an explicit previous male->female turn change.
+  if (isCharacterBubble && femaleScore === 0 && maleScore === 0 &&
+    previousGender === 'male' && !hasFirstPersonPronoun) {
+    femaleScore += 1.2;
+    reasons.push('чередование после мужской реплики');
   }
 
-  // 7. Ambiguous neutral / inner-monologue fallback
+  // 7. A character with no gender markers defaults to male; narration stays neutral.
   if (femaleScore === 0 && maleScore === 0) {
     return {
-      gender: 'neutral',
+      gender: isCharacterBubble ? 'male' : 'neutral',
       emotion: isCharacterBubble ? emotion : 'narration',
       confidence: 70,
       reason: isCharacterBubble
-        ? 'Нет явных родовых маркеров — нейтральный голос'
+        ? 'Нет женских маркеров — мужской голос по умолчанию'
         : 'Описание / заголовок (рассказчик)',
     };
   }
 
-  const gender: SpeakerGender =
-    femaleScore > maleScore ? 'female' : maleScore > femaleScore ? 'male' : 'neutral';
+  const gender: SpeakerGender = femaleScore > maleScore ? 'female' : 'male';
   const delta = Math.abs(femaleScore - maleScore);
   const confidence = Math.min(98, Math.round(64 + delta * 11));
 

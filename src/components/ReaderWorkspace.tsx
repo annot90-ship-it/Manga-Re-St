@@ -56,12 +56,10 @@ import {
   runComicOcr,
 } from '../utils/ocrEngine';
 import {
-  areVoicesWarmedUp,
   prefetchBlockWav,
   speakBlocks,
   speakSingleBlockAwaitable,
   stopAllSpeech,
-  warmUpAllVoices,
   type TtsProgressInfo,
 } from '../utils/ttsEngine';
 import type { EmotionTone, SpeakerGender } from '../utils/voiceAi';
@@ -824,28 +822,7 @@ export const ReaderWorkspace: React.FC<ReaderWorkspaceProps> = ({
     const runLoop = async () => {
       liveLoopRunningRef.current = true;
       try {
-        if (!areVoicesWarmedUp()) {
-          isScanningVisibleRef.current = true;
-          setScanStatus('Подготовка встроенного движка голосов...');
-          try {
-            await warmUpAllVoices({
-              voiceProfiles: voiceProfilesRef.current,
-              onProgress: (label, percent) => {
-                setScanStatus(label);
-                setDownloadProgress({
-                  voiceId: 'Silero v5 RU',
-                  loadedMb: percent,
-                  totalMb: 100,
-                  percent,
-                });
-              },
-            });
-          } finally {
-            isScanningVisibleRef.current = false;
-            setDownloadProgress(null);
-          }
-        }
-
+        // Start visible-band OCR immediately; the first block synthesizes on demand.
         while (liveReadingRef.current) {
           const tileSet = tileSetRef.current;
           const page = activePageRef.current;

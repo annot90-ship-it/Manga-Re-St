@@ -312,7 +312,10 @@ export function App() {
       pages: newPages,
     };
 
-    setSeriesList((prev) => [customSeries, ...prev]);
+    setSeriesList((prev) => [
+      customSeries,
+      ...prev.filter((series) => !DEMO_SERIES.some((demo) => demo.id === series.id)),
+    ]);
     setSelectedSeriesId(customId);
     updateProgress(customId, 0);
     setActiveTab('reader');
