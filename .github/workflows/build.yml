@@ -23,13 +23,12 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: 22
-          cache: npm
 
       - name: Install project dependencies
-        run: npm install
+        run: npm install --legacy-peer-deps
 
       - name: Install Electron & Electron Builder
-        run: npm install --no-save electron@35.1.5 electron-builder@26.0.12
+        run: npm install --no-save --legacy-peer-deps electron@35.1.5 electron-builder@26.0.12
 
       - name: Pre-fetch all offline voice and OCR models (RU, EN, ZH)
         run: npm run prefetch-models
