@@ -560,13 +560,13 @@ export const ReaderWorkspace: React.FC<ReaderWorkspaceProps> = ({
               segCursor <= 40
                 ? 0
                 : findQuietGutterY(tileSet, Math.max(0, segCursor - 140), 110);
-            const rawBot = Math.min(tileSet.totalHeight, segCursor + 1700);
+            const rawBot = Math.min(missing.y1, segCursor + 1700);
             const safeBot =
-              rawBot >= tileSet.totalHeight - 40
-                ? tileSet.totalHeight
-                : findQuietGutterY(tileSet, rawBot, 130);
-            const y0 = Math.max(0, safeTop);
-            const y1 = Math.min(tileSet.totalHeight, Math.max(y0 + 380, safeBot));
+              rawBot >= missing.y1 - 40
+                ? missing.y1
+                : Math.min(missing.y1, findQuietGutterY(tileSet, rawBot, 130));
+            const y0 = Math.min(missing.y1, Math.max(missing.y0, safeTop));
+            const y1 = Math.min(missing.y1, Math.max(y0 + 380, safeBot));
 
             if (!background) {
               isScanningVisibleRef.current = true;
