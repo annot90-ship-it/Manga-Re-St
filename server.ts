@@ -14,25 +14,14 @@ const currentDirname =
   typeof __dirname !== 'undefined' ? __dirname : path.dirname(currentFilename);
 
 const MODEL_DATA_DIR = process.env.MANGAREADER_DATA_DIR || currentDirname;
-const PIPER_MODELS_DIR = path.join(MODEL_DATA_DIR, '.piper-models');
 const SILERO_MODELS_DIR = path.join(MODEL_DATA_DIR, '.silero-models');
 
-const HF_PIPER_BASE = 'https://huggingface.co/diffusionstudio/piper-voices/resolve/main';
 const SILERO_RELEASE_BASE =
   'https://github.com/some1-in-here/silero-tts-onnx/releases/download/v0.5.0';
 const SILERO_RAW_DATA_BASE =
   'https://raw.githubusercontent.com/some1-in-here/silero-tts-onnx/master/silero_onnx/data';
 
 const MAX_CHUNK_BYTES = 8 * 1024 * 1024;
-
-const ALLOWED_PIPER_VOICES: Record<string, string> = {
-  'ru_RU-dmitri-medium': 'ru/ru_RU/dmitri/medium/ru_RU-dmitri-medium.onnx',
-  'ru_RU-ruslan-medium': 'ru/ru_RU/ruslan/medium/ru_RU-ruslan-medium.onnx',
-  'ru_RU-irina-medium': 'ru/ru_RU/irina/medium/ru_RU-irina-medium.onnx',
-  'en_US-lessac-low': 'en/en_US/lessac/low/en_US-lessac-low.onnx',
-  'en_US-ryan-low': 'en/en_US/ryan/low/en_US-ryan-low.onnx',
-  'zh_CN-huayan-x_low': 'zh/zh_CN/huayan/x_low/zh_CN-huayan-x_low.onnx',
-};
 
 const ALLOWED_SILERO_FILES: Record<string, string> = {
   'acoustic_v5_ru.onnx': `${SILERO_RELEASE_BASE}/acoustic_v5_ru.onnx`,
@@ -205,21 +194,7 @@ async function startServer() {
   const app = express();
   app.use(express.json({ limit: '2mb' }));
 
-  // Serve bundled assets (Piper phonemizer, Tesseract traineddata, ONNX Runtime WASM)
-  app.use(
-    '/piper',
-    express.static(resolveStaticDir('piper'), {
-      maxAge: '30d',
-      setHeaders: (res, filePath) => {
-        if (filePath.endsWith('.wasm')) {
-          res.setHeader('Content-Type', 'application/wasm');
-        } else if (filePath.endsWith('.js')) {
-          res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
-        }
-      },
-    })
-  );
-
+  // Serve bundled Russian Tesseract data and ONNX Runtime WASM
   app.use(
     '/tessdata',
     express.static(resolveStaticDir('tessdata'), {
@@ -282,136 +257,17 @@ async function startServer() {
     };
 
     const tessDir = resolveStaticDir('tessdata');
-    const piperWasmDir = resolveStaticDir('piper');
 
     const items = await Promise.all([
       checkFile(SILERO_MODELS_DIR, 'acoustic_v5_ru.onnx', 'Silero v5 RU (акустическая сеть)', 'Озвучка (Silero)'),
       checkFile(SILERO_MODELS_DIR, 'vocoder_v5_ru.onnx', 'Silero v5 RU (вокодер 48 кГц)', 'Озвучка (Silero)'),
       checkFile(SILERO_MODELS_DIR, 'ngram_core.onnx', 'Silero ударения (ngram_core)', 'Озвучка (Silero)'),
-      checkFile(PIPER_MODELS_DIR, 'ru_RU-dmitri-medium.onnx', 'Дмитрий — Piper VITS (мужской RU)', 'Озвучка (Piper)'),
-      checkFile(PIPER_MODELS_DIR, 'ru_RU-ruslan-medium.onnx', 'Руслан — Piper VITS (старец RU)', 'Озвучка (Piper)'),
-      checkFile(PIPER_MODELS_DIR, 'ru_RU-irina-medium.onnx', 'Ирина — Piper VITS (женский RU)', 'Озвучка (Piper)'),
-      checkFile(PIPER_MODELS_DIR, 'en_US-lessac-low.onnx', 'Lessac — Piper VITS (женский EN)', 'Озвучка (Piper)'),
-      checkFile(PIPER_MODELS_DIR, 'en_US-ryan-low.onnx', 'Ryan — Piper VITS (мужской EN)', 'Озвучка (Piper)'),
-      checkFile(PIPER_MODELS_DIR, 'zh_CN-huayan-x_low.onnx', 'Huayan — Piper VITS (китайский ZH)', 'Озвучка (Piper)'),
-      checkFile(piperWasmDir, 'piper_phonemize.wasm', 'Piper WASM фонемайзер', 'Озвучка (Piper)'),
+      checkFile(SILERO_MODELS_DIR, 'ngrams.json', 'Silero словарь ударений', 'Озвучка (Silero)'),
+      checkFile(SILERO_MODELS_DIR, 'exceptions.json', 'Silero исключения', 'Озвучка (Silero)'),
       checkFile(tessDir, 'rus.traineddata.gz', 'Tesseract OCR — Русский', 'Распознавание (OCR)'),
-      checkFile(tessDir, 'eng.traineddata.gz', 'Tesseract OCR — English', 'Распознавание (OCR)'),
     ]);
 
     res.json({ items });
-  });
-
-  // Piper model endpoints
-  app.get('/api/piper-model/:voiceId/meta', async (req: Request, res: Response) => {
-    const voiceId = String(req.params.voiceId || '');
-    const relPath = ALLOWED_PIPER_VOICES[voiceId];
-    if (!relPath) {
-      res.status(404).json({ error: 'Запрошенная голосовая модель не поддерживается.' });
-      return;
-    }
-    const localFile = path.join(PIPER_MODELS_DIR, `${voiceId}.onnx`);
-    const remoteUrl = `${HF_PIPER_BASE}/${relPath}`;
-    try {
-      await ensureLocalModelFile(localFile, remoteUrl);
-      const stat = await fsp.stat(localFile);
-      res.json({
-        voiceId,
-        totalBytes: stat.size,
-        chunkSize: MAX_CHUNK_BYTES,
-        chunkCount: Math.ceil(stat.size / MAX_CHUNK_BYTES),
-      });
-    } catch (err: unknown) {
-      const message =
-        err instanceof Error ? err.message : 'Ошибка доступа к локальной модели.';
-      res.status(502).json({ error: message });
-    }
-  });
-
-  app.get('/api/piper-model/:voiceId/json', async (req: Request, res: Response) => {
-    const voiceId = String(req.params.voiceId || '');
-    const relPath = ALLOWED_PIPER_VOICES[voiceId];
-    if (!relPath) {
-      res.status(404).json({ error: 'Запрошенный конфиг голоса не найден.' });
-      return;
-    }
-    const localFile = path.join(PIPER_MODELS_DIR, `${voiceId}.onnx.json`);
-    const remoteUrl = `${HF_PIPER_BASE}/${relPath}.json`;
-    try {
-      await ensureLocalModelFile(localFile, remoteUrl);
-      res.setHeader('Content-Type', 'application/json; charset=utf-8');
-      res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
-      fs.createReadStream(localFile).pipe(res);
-    } catch (err: unknown) {
-      const message =
-        err instanceof Error ? err.message : 'Ошибка доступа к конфигу модели.';
-      res.status(502).json({ error: message });
-    }
-  });
-
-  app.get('/api/piper-model/:voiceId/onnx', async (req: Request, res: Response) => {
-    const voiceId = String(req.params.voiceId || '');
-    const relPath = ALLOWED_PIPER_VOICES[voiceId];
-    if (!relPath) {
-      res.status(404).json({ error: 'Запрошенная голосовая модель не поддерживается.' });
-      return;
-    }
-    const localFile = path.join(PIPER_MODELS_DIR, `${voiceId}.onnx`);
-    const remoteUrl = `${HF_PIPER_BASE}/${relPath}`;
-    try {
-      await ensureLocalModelFile(localFile, remoteUrl);
-      const stat = await fsp.stat(localFile);
-
-      const offsetParam = req.query.offset;
-      const lengthParam = req.query.length;
-      if (offsetParam !== undefined) {
-        const start = Math.max(0, Number(offsetParam) || 0);
-        if (start >= stat.size) {
-          res.status(416).json({ error: 'Смещение выходит за пределы файла.' });
-          return;
-        }
-        const reqLen = Math.min(
-          MAX_CHUNK_BYTES,
-          Math.max(1, Number(lengthParam) || MAX_CHUNK_BYTES)
-        );
-        const end = Math.min(stat.size - 1, start + reqLen - 1);
-        const chunkBytes = end - start + 1;
-        res.setHeader('Content-Length', String(chunkBytes));
-        res.setHeader('Content-Type', 'application/octet-stream');
-        res.setHeader('X-Total-Bytes', String(stat.size));
-        res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
-        fs.createReadStream(localFile, { start, end }).pipe(res);
-        return;
-      }
-
-      const rangeHeader = req.headers.range;
-      if (rangeHeader) {
-        const match = /bytes=(\d+)-(\d*)/.exec(rangeHeader);
-        if (match) {
-          const start = Number(match[1]);
-          const requestedEnd = match[2] ? Number(match[2]) : start + MAX_CHUNK_BYTES - 1;
-          const end = Math.min(stat.size - 1, start + MAX_CHUNK_BYTES - 1, requestedEnd);
-          const chunkBytes = end - start + 1;
-          res.status(206);
-          res.setHeader('Content-Range', `bytes ${start}-${end}/${stat.size}`);
-          res.setHeader('Accept-Ranges', 'bytes');
-          res.setHeader('Content-Length', String(chunkBytes));
-          res.setHeader('Content-Type', 'application/octet-stream');
-          fs.createReadStream(localFile, { start, end }).pipe(res);
-          return;
-        }
-      }
-
-      res.setHeader('Accept-Ranges', 'bytes');
-      res.setHeader('Content-Length', String(stat.size));
-      res.setHeader('Content-Type', 'application/octet-stream');
-      res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
-      fs.createReadStream(localFile).pipe(res);
-    } catch (err: unknown) {
-      const message =
-        err instanceof Error ? err.message : 'Ошибка доступа к локальной модели.';
-      res.status(502).json({ error: message });
-    }
   });
 
   // Silero model endpoints

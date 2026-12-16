@@ -30,7 +30,7 @@ jobs:
       - name: Install Electron & Electron Builder
         run: npm install --no-save --legacy-peer-deps electron@35.1.5 electron-builder@26.0.12
 
-      - name: Pre-fetch all offline voice and OCR models (RU, EN, ZH)
+      - name: Pre-fetch Russian Silero TTS and rus OCR models
         run: npm run prefetch-models
 
       - name: Type-check application
@@ -54,7 +54,7 @@ jobs:
           name: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || 'MangaReader Studio (Windows x64)' }}
           body: |
             Автоматическая сборка установщика **MangaReader Studio** для Windows x64.
-            Включает встроенные офлайн-модели озвучки (Silero v5 RU, Piper VITS RU/EN/ZH), словари OCR (RUS/ENG), браузерный режим с захватом манги и запись аудио/видео.
+            Включает офлайн-озвучку Silero v5 RU и русский словарь OCR (rus).
           files: release/*.exe
           prerelease: ${{ !startsWith(github.ref, 'refs/tags/') }}
           make_latest: ${{ startsWith(github.ref, 'refs/tags/') && 'true' || 'false' }}

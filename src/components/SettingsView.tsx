@@ -1,7 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import {
   CheckCircle2,
-  Cpu,
   HardDrive,
   Moon,
   RefreshCw,
@@ -17,7 +16,6 @@ import type {
   ReadingDirection,
   VoiceMode,
 } from '../types/manga';
-import { clearPiperOpfsCache, setLowMemoryMode } from '../utils/piperOffline';
 import { clearSileroOpfsCache } from '../utils/sileroOffline';
 import type { SpeakerGender } from '../utils/voiceAi';
 import type { VoiceProfilesMap, VoiceRoleProfile } from '../utils/voiceProfiles';
@@ -36,8 +34,6 @@ interface SettingsViewProps {
   onStopSpeech: () => void;
   isDark: boolean;
   onToggleDark: () => void;
-  lowRamMode: boolean;
-  onToggleLowRam: (enabled: boolean) => void;
 }
 
 export const SettingsView: React.FC<SettingsViewProps> = ({
@@ -53,8 +49,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   onStopSpeech,
   isDark,
   onToggleDark,
-  lowRamMode,
-  onToggleLowRam,
 }) => {
   const [models, setModels] = useState<ModelReadinessItem[]>([]);
   const [loadingModels, setLoadingModels] = useState(true);
@@ -84,7 +78,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   };
 
   const handleClearOpfs = async () => {
-    await Promise.all([clearPiperOpfsCache(), clearSileroOpfsCache()]);
+    await clearSileroOpfsCache();
     setCacheMessage('Локальный браузерный кэш OPFS очищен — модели подгрузятся повторно из встроенного хранилища при следующем озвучивании.');
   };
 
@@ -148,10 +142,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   className="mt-1 w-full rounded-lg border border-[#E5E0D8] bg-[#F3EFE8] px-3 py-2 text-xs font-medium text-[#181615] dark:border-[#23262F] dark:bg-[#0D0E12] dark:text-[#F2EFE9]"
                 >
                   <option value="rus">Русский (rus)</option>
-                  <option value="eng">English (eng)</option>
-                  <option value="kor">Корейский (한국어)</option>
-                  <option value="jpn">Японский (日本語)</option>
-                  <option value="chi_sim">Китайский (中文)</option>
                 </select>
               </div>
 
@@ -322,26 +312,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               </label>
             </div>
 
-            <div className="border-t border-[#E5E0D8] pt-4 dark:border-[#23262F]">
-              <div className="flex items-center justify-between gap-3">
-                <div className="flex items-center gap-2 text-xs font-medium text-[#181615] dark:text-[#F2EFE9]">
-                  <Cpu className="h-4 w-4 text-[#D9381E]" />
-                  <span>Экономия оперативной памяти (Low-RAM WASM)</span>
-                </div>
-                <input
-                  type="checkbox"
-                  checked={lowRamMode}
-                  onChange={(e) => {
-                    setLowMemoryMode(e.target.checked);
-                    onToggleLowRam(e.target.checked);
-                  }}
-                  className="h-4 w-4 accent-[#D9381E]"
-                />
-              </div>
-              <p className="mt-1 text-[11px] text-[#6B655E] dark:text-[#9CA3AF]">
-                Держит в памяти только одну ONNX-сессию Piper за раз (рекомендуется при 4–8 ГБ ОЗУ).
-              </p>
-            </div>
           </div>
         </section>
       </div>
@@ -356,7 +326,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 Встроенные офлайн-модели (готовы внутри программы)
               </h2>
               <p className="text-xs text-[#6B655E] dark:text-[#9CA3AF]">
-                Голосовые веса Silero/Piper и словари OCR упакованы в сборку и работают без интернета.
+                Голосовая модель Silero и русский словарь OCR упакованы в сборку и работают офлайн.
               </p>
             </div>
           </div>

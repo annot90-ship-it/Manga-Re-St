@@ -23,7 +23,6 @@ import type {
   SavedMediaKind,
 } from './types/manga';
 import { loadAppSettings, saveAppSettings } from './utils/appSettings';
-import { getLowMemoryMode, setLowMemoryMode } from './utils/piperOffline';
 import { warmUpOcrWorker } from './utils/ocrEngine';
 import {
   addSavedItem,
@@ -105,7 +104,6 @@ export function App() {
   const [voiceProfiles, setVoiceProfiles] = useState<VoiceProfilesMap>(() =>
     loadVoiceProfiles()
   );
-  const [lowRamMode, setLowRamMode] = useState<boolean>(() => getLowMemoryMode());
   const [activeTestGender, setActiveTestGender] = useState<SpeakerGender | null>(null);
 
   const [savedItems, setSavedItems] = useState<SavedMediaItem[]>([]);
@@ -547,11 +545,6 @@ export function App() {
               }}
               isDark={isDark}
               onToggleDark={() => setIsDark((d) => !d)}
-              lowRamMode={lowRamMode}
-              onToggleLowRam={(v) => {
-                setLowMemoryMode(v);
-                setLowRamMode(v);
-              }}
             />
           )}
         </main>

@@ -51,15 +51,10 @@
       "electron/main.cjs",
       "package.json",
       "public/ort/**/*",
-      "public/piper/**/*",
       "public/tessdata/**/*",
       "!node_modules/**/*"
     ],
     "extraResources": [
-      {
-        "from": ".piper-models",
-        "to": ".piper-models"
-      },
       {
         "from": ".silero-models",
         "to": ".silero-models"
