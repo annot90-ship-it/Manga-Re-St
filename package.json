@@ -49,6 +49,7 @@
       "dist/**/*",
       "server.cjs",
       "electron/main.cjs",
+      "electron/preload.cjs",
       "package.json",
       "public/ort/**/*",
       "public/tessdata/**/*",

@@ -232,6 +232,16 @@ async function playWavBufferWithTimbre(params: {
   });
 }
 
+function prepareSpeechText(text: string): string {
+  return text
+    .replace(/(\p{L})-\s*\n\s*(?=\p{L})/gu, '$1')
+    .split(/\s+/)
+    .filter((token) => !/^[\p{P}\p{S}]+$/u.test(token))
+    .join(' ')
+    .replace(/\s+([,.;:!?…])/g, '$1')
+    .trim();
+}
+
 export type ResolvedNeuralRoute = { kind: 'silero'; speaker: SileroSpeakerId; cacheTag: string };
 
 export function resolveNeuralRoute(
@@ -274,8 +284,10 @@ export async function synthesizeBlockWav(params: {
     );
   }
 
+  const speechText = prepareSpeechText(text);
+  if (!speechText) throw new Error('В реплике нет текста для озвучивания.');
   const wavBuffer = await synthesizeOfflineSileroWav({
-    speaker: route.speaker, text, emotion, expressiveMode, speed: rate * profile.speed,
+    speaker: route.speaker, text: speechText, emotion, expressiveMode, speed: rate * profile.speed,
     pitchFactor: profile.pitch, expressiveness: profile.expressiveness, pauseMs: profile.pauseMs,
     signal, onDownloadProgress,
   });
@@ -356,8 +368,9 @@ export function speakBlocks(params: {
         }
       };
 
+      const speechText = prepareSpeechText(b.text);
       const task = synthesizeOfflineSileroWav({
-        speaker: route.speaker, text: b.text, emotion: b.emotion || 'calm', expressiveMode,
+        speaker: route.speaker, text: speechText, emotion: b.emotion || 'calm', expressiveMode,
         speed: rate * profile.speed, pitchFactor: profile.pitch, expressiveness: profile.expressiveness,
         pauseMs: profile.pauseMs, signal: controller.signal, onDownloadProgress: progressCb,
       });

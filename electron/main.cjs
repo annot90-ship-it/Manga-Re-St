@@ -1,9 +1,41 @@
-const { app, BrowserWindow, dialog } = require('electron');
+const { app, BrowserWindow, dialog, ipcMain, session, webContents } = require('electron');
 const fs = require('node:fs/promises');
 const net = require('node:net');
 const path = require('node:path');
 
 let mainWindow;
+
+const CHROME_WINDOWS_USER_AGENT =
+  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/160.0.8195.19 Safari/537.36';
+
+function configureWebRequest(browserSession) {
+  browserSession.webRequest.onBeforeSendHeaders(
+    { urls: ['http://*/*', 'https://*/*'] },
+    (details, callback) => {
+      callback({ requestHeaders: { ...details.requestHeaders, 'User-Agent': CHROME_WINDOWS_USER_AGENT } });
+    }
+  );
+  browserSession.webRequest.onHeadersReceived(
+    { urls: ['http://*/*', 'https://*/*'] },
+    (details, callback) => {
+      const responseHeaders = { ...details.responseHeaders };
+      for (const header of Object.keys(responseHeaders)) {
+        if (['x-frame-options', 'content-security-policy', 'content-security-policy-report-only'].includes(header.toLowerCase())) delete responseHeaders[header];
+      }
+      callback({ responseHeaders });
+    }
+  );
+}
+
+function configureBrowserSession() {
+  configureWebRequest(session.defaultSession);
+  configureWebRequest(session.fromPartition('persist:mangareader'));
+  ipcMain.handle('mangareader:capture-webview', async (_event, guestId) => {
+    const guest = webContents.fromId(Number(guestId));
+    if (!guest || guest.isDestroyed() || guest.getType() !== 'webview') throw new Error('Встроенная страница браузера недоступна для захвата.');
+    return (await guest.capturePage()).toDataURL();
+  });
+}
 
 function getAvailablePort() {
   return new Promise((resolve, reject) => {
@@ -36,7 +68,7 @@ async function waitForServer(url) {
 
 async function copyBundledModels(dataDirectory) {
   await fs.mkdir(dataDirectory, { recursive: true });
-  for (const folder of ['.piper-models', '.silero-models']) {
+  for (const folder of ['.silero-models']) {
     const source = path.join(process.resourcesPath, folder);
     const destination = path.join(dataDirectory, folder);
     await fs.cp(source, destination, {
@@ -69,6 +101,8 @@ async function createMainWindow() {
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,
+      webviewTag: true,
+      preload: path.join(__dirname, 'preload.cjs'),
     },
   });
 
@@ -80,6 +114,7 @@ async function createMainWindow() {
 
 app.whenReady().then(async () => {
   try {
+    configureBrowserSession();
     await createMainWindow();
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);

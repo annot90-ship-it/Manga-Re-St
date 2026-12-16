@@ -72,6 +72,13 @@ interface BrowserWorkspaceProps {
 
 type BrowserSubMode = 'webpage' | 'images' | 'video' | 'bookmarks';
 
+interface BrowserWebviewElement extends HTMLElement {
+  getWebContentsId(): number;
+  getURL(): string;
+  loadURL(url: string): void;
+  reload(): void;
+}
+
 interface SelectionRect {
   startX: number;
   startY: number;
@@ -92,7 +99,6 @@ export const BrowserWorkspace: React.FC<BrowserWorkspaceProps> = ({
   const [history, setHistory] = useState<string[]>(['demo://manga']);
   const [historyIdx, setHistoryIdx] = useState(0);
   const [pageTitle, setPageTitle] = useState('Демо-портал веб-манги');
-  const [reloadNonce, setReloadNonce] = useState(0);
 
   // Persistent Bookmarks state
   const [bookmarks, setBookmarks] = useState<BrowserBookmark[]>(() => loadBookmarks());
@@ -106,13 +112,12 @@ export const BrowserWorkspace: React.FC<BrowserWorkspaceProps> = ({
   const [manualBmCategory, setManualBmCategory] = useState<'manga' | 'site'>('manga');
 
   const [isLoadingPage, setIsLoadingPage] = useState(false);
-  const [iframeLoading, setIframeLoading] = useState(true);
+  const [webviewLoading, setWebviewLoading] = useState(true);
   const [pageError, setPageError] = useState<string | null>(null);
   const [extractedImages, setExtractedImages] = useState<ExtractedImageItem[]>([]);
   const [extractedVideos, setExtractedVideos] = useState<ExtractedVideoItem[]>([]);
 
   // Capture & crop tools
-  const [pickerActive, setPickerActive] = useState(true);
   const [snippingActive, setSnippingActive] = useState(false);
   const [selectionRect, setSelectionRect] = useState<SelectionRect | null>(null);
   const [cropModalImage, setCropModalImage] = useState<{
@@ -150,10 +155,9 @@ export const BrowserWorkspace: React.FC<BrowserWorkspaceProps> = ({
   } | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
-  const iframeRef = useRef<HTMLIFrameElement | null>(null);
+  const webviewRef = useRef<BrowserWebviewElement | null>(null);
   const snipOverlayRef = useRef<HTMLDivElement | null>(null);
   const modalImgRef = useRef<HTMLImageElement | null>(null);
-  const pendingHitRequestRef = useRef<string | null>(null);
   const exportAbortRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
@@ -221,7 +225,9 @@ export const BrowserWorkspace: React.FC<BrowserWorkspaceProps> = ({
 
     setUrlInput(normalized);
     setActiveUrl(normalized);
-    setIframeLoading(true);
+    setWebviewLoading(true);
+    const targetUrl = normalized === 'demo://manga' ? new URL('/api/browser/demo-manga', window.location.href).href : normalized;
+    webviewRef.current?.loadURL(targetUrl);
     setBookmarkEditorOpen(false);
     if (subMode === 'bookmarks') {
       setSubMode('webpage');
@@ -238,14 +244,11 @@ export const BrowserWorkspace: React.FC<BrowserWorkspaceProps> = ({
     void fetchExtractedAssets(activeUrl);
   }, []);
 
-  // Ensure loading indicator never remains stuck if an external stylesheet or font stalls iframe load
   useEffect(() => {
-    if (!iframeLoading) return;
-    const timer = window.setTimeout(() => {
-      setIframeLoading(false);
-    }, 4500);
+    if (!webviewLoading) return;
+    const timer = window.setTimeout(() => setWebviewLoading(false), 30000);
     return () => window.clearTimeout(timer);
-  }, [iframeLoading, activeUrl, reloadNonce]);
+  }, [webviewLoading, activeUrl]);
 
   const persistBookmarks = (next: BrowserBookmark[]) => {
     setBookmarks(next);
@@ -310,14 +313,6 @@ export const BrowserWorkspace: React.FC<BrowserWorkspaceProps> = ({
     setManualBmTitle('');
     setManualBmUrl('');
   };
-
-  // Sync picker mode with iframe bridge
-  useEffect(() => {
-    iframeRef.current?.contentWindow?.postMessage(
-      { type: 'MANGAREADER_SET_PICKER', enabled: pickerActive && !snippingActive },
-      '*'
-    );
-  }, [pickerActive, snippingActive, reloadNonce, activeUrl]);
 
   const loadImageToCanvas = async (blob: Blob): Promise<HTMLCanvasElement> => {
     const objUrl = URL.createObjectURL(blob);
@@ -401,45 +396,51 @@ export const BrowserWorkspace: React.FC<BrowserWorkspaceProps> = ({
     }
   };
 
-  // Listen to messages from proxied iframe
   useEffect(() => {
-    const onMessage = (ev: MessageEvent) => {
-      if (!ev.data || typeof ev.data !== 'object') return;
-      if (ev.data.type === 'MANGAREADER_NAVIGATE' && typeof ev.data.url === 'string') {
-        navigateTo(ev.data.url);
-      } else if (ev.data.type === 'MANGAREADER_START_SCREEN_CAPTURE') {
-        void handleStartScreenCapture();
-      } else if (ev.data.type === 'MANGAREADER_SWITCH_IMAGES') {
-        setSubMode('images');
-      } else if (
-        ev.data.type === 'MANGAREADER_CAPTURE_IMAGE' &&
-        typeof ev.data.src === 'string'
-      ) {
-        void captureFromImageSrc(
-          ev.data.src,
-          ev.data.alt || `${pageTitle} · кадр`
-        );
-      } else if (
-        ev.data.type === 'MANGAREADER_HIT_RESULT' &&
-        ev.data.requestId === pendingHitRequestRef.current
-      ) {
-        pendingHitRequestRef.current = null;
-        if (ev.data.src) {
-          void captureFromImageSrc(
-            ev.data.src,
-            ev.data.alt || `${pageTitle} · область`,
-            ev.data.crop
-          );
-        } else {
-          setErrorMsg(
-            'В выделенной области нет картинки. Переключитесь на «Лента картинок» или «Видео / Экран».'
-          );
-        }
-      }
+    const view = webviewRef.current;
+    if (!view) return;
+    const onStart = () => setWebviewLoading(true);
+    const onStop = () => setWebviewLoading(false);
+    const onNavigate = (event: { url?: string }) => {
+      const nextUrl = event.url || '';
+      if (!nextUrl.startsWith('http://') && !nextUrl.startsWith('https://')) return;
+      setActiveUrl(nextUrl);
+      setUrlInput(nextUrl);
+      setHistory((previous) => {
+        if (previous[previous.length - 1] === nextUrl) return previous;
+        const next = [...previous.slice(0, historyIdx + 1), nextUrl];
+        setHistoryIdx(next.length - 1);
+        return next;
+      });
+      void fetchExtractedAssets(nextUrl);
     };
-    window.addEventListener('message', onMessage);
-    return () => window.removeEventListener('message', onMessage);
-  }, [activeUrl, pageTitle, settings.autoSaveCapturedImages, settings.autoSpeakOnCapture]);
+    const onTitle = (event: { title?: string }) => { if (event.title) setPageTitle(event.title); };
+    const onFailure = (event: { errorCode?: number; errorDescription?: string }) => {
+      if (event.errorCode !== -3) setPageError(event.errorDescription || 'Не удалось загрузить страницу в браузере.');
+    };
+    view.addEventListener('did-start-loading', onStart);
+    view.addEventListener('did-stop-loading', onStop);
+    view.addEventListener('did-navigate', onNavigate);
+    view.addEventListener('did-navigate-in-page', onNavigate);
+    view.addEventListener('page-title-updated', onTitle);
+    view.addEventListener('did-fail-load', onFailure);
+    return () => {
+      view.removeEventListener('did-start-loading', onStart);
+      view.removeEventListener('did-stop-loading', onStop);
+      view.removeEventListener('did-navigate', onNavigate);
+      view.removeEventListener('did-navigate-in-page', onNavigate);
+      view.removeEventListener('page-title-updated', onTitle);
+      view.removeEventListener('did-fail-load', onFailure);
+    };
+  }, [historyIdx]);
+
+  useEffect(() => {
+    if (subMode !== 'webpage') return;
+    const view = webviewRef.current;
+    if (!view) return;
+    const targetUrl = activeUrl === 'demo://manga' ? new URL('/api/browser/demo-manga', window.location.href).href : activeUrl;
+    if (view.getURL() !== targetUrl) view.loadURL(targetUrl);
+  }, [subMode]);
 
   const runOcrAndSpeak = async (
     canvasOverride?: HTMLCanvasElement,
@@ -635,6 +636,30 @@ export const BrowserWorkspace: React.FC<BrowserWorkspaceProps> = ({
     }
   };
 
+  const handleCaptureVisibleWebview = async (crop?: {
+    x: number;
+    y: number;
+    w: number;
+    h: number;
+  }) => {
+    try {
+      const view = webviewRef.current;
+      if (!view || !window.mangaReader) throw new Error('Захват веб-страницы доступен в настольной сборке Electron.');
+      setStatusMessage('Захват видимой области страницы...');
+      const dataUrl = await window.mangaReader.captureWebview(view.getWebContentsId());
+      const title = `${pageTitle || activeUrl} · видимая область`;
+      if (crop) {
+        const result = await captureImageElementToPngBlob(dataUrl, crop);
+        await handleCapturedResult({ blob: result.blob, thumbnailDataUrl: result.thumbnailDataUrl, title: `${title} · фрагмент`, sourceUrl: activeUrl });
+      } else {
+        const blob = await (await fetch(dataUrl)).blob();
+        await handleCapturedResult({ blob, thumbnailDataUrl: dataUrl, title, sourceUrl: activeUrl });
+      }
+    } catch (err: unknown) {
+      setErrorMsg(err instanceof Error ? err.message : 'Не удалось захватить видимую область страницы.');
+    }
+  };
+
   const handleCaptureVideoFrame = async (crop?: {
     x: number;
     y: number;
@@ -684,17 +709,13 @@ export const BrowserWorkspace: React.FC<BrowserWorkspaceProps> = ({
 
     if (w < 24 || h < 24) return;
 
-    if (subMode === 'webpage' && iframeRef.current?.contentWindow) {
-      const reqId = `hit-${Date.now()}`;
-      pendingHitRequestRef.current = reqId;
-      iframeRef.current.contentWindow.postMessage(
-        {
-          type: 'MANGAREADER_HIT_TEST',
-          requestId: reqId,
-          rect: { x, y, w, h },
-        },
-        '*'
-      );
+    if (subMode === 'webpage') {
+      await handleCaptureVisibleWebview({
+        x: x / Math.max(1, overlayBounds.width),
+        y: y / Math.max(1, overlayBounds.height),
+        w: w / Math.max(1, overlayBounds.width),
+        h: h / Math.max(1, overlayBounds.height),
+      });
     } else if (subMode === 'video' && videoRef.current) {
       const nx = x / Math.max(1, overlayBounds.width);
       const ny = y / Math.max(1, overlayBounds.height);
@@ -703,11 +724,6 @@ export const BrowserWorkspace: React.FC<BrowserWorkspaceProps> = ({
       await handleCaptureVideoFrame({ x: nx, y: ny, w: nw, h: nh });
     }
   };
-
-  const proxyIframeSrc =
-    activeUrl === 'demo://manga'
-      ? '/api/browser/demo-manga'
-      : `/api/browser/proxy?url=${encodeURIComponent(activeUrl)}`;
 
   const rightSidebarControls = (
     <div className="space-y-4">
@@ -721,17 +737,17 @@ export const BrowserWorkspace: React.FC<BrowserWorkspaceProps> = ({
             type="button"
             onClick={() => {
               setSubMode('webpage');
-              setPickerActive((v) => !v);
               setSnippingActive(false);
+              void handleCaptureVisibleWebview();
             }}
             className={`flex items-center gap-2 rounded-lg border px-3 py-2 text-xs font-medium transition-colors ${
-              pickerActive && !snippingActive && subMode === 'webpage'
+              subMode === 'webpage' && !snippingActive
                 ? 'border-[#D9381E] bg-[#D9381E]/10 text-[#D9381E]'
                 : 'border-[#E5E0D8] bg-[#F3EFE8] text-[#181615] hover:bg-[#EBE6DC] dark:border-[#23262F] dark:bg-[#0D0E12] dark:text-[#F2EFE9]'
             }`}
           >
             <MousePointerClick className="h-3.5 w-3.5 shrink-0" />
-            <span>Выбрать картинку кликом</span>
+            <span>Снять и прочитать видимый экран</span>
           </button>
 
           <button
@@ -791,10 +807,6 @@ export const BrowserWorkspace: React.FC<BrowserWorkspaceProps> = ({
                 className="rounded-lg border border-[#E5E0D8] bg-[#F3EFE8] px-2 py-1.5 text-[11px] font-medium text-[#181615] dark:border-[#23262F] dark:bg-[#0D0E12] dark:text-[#F2EFE9]"
               >
                 <option value="rus">Русский</option>
-                <option value="eng">English</option>
-                <option value="kor">Корейский</option>
-                <option value="jpn">Японский</option>
-                <option value="chi_sim">Китайский</option>
               </select>
 
               <select
@@ -901,7 +913,7 @@ export const BrowserWorkspace: React.FC<BrowserWorkspaceProps> = ({
             : downloadProgress
               ? `Подготовка встроенного голоса ${downloadProgress.voiceId} (локально): ${downloadProgress.percent}%`
               : synthesizingBlockId !== null
-                ? 'Синтез речи (Piper VITS)...'
+                ? 'Синтез речи (Silero)...'
                 : statusMessage}
         </div>
 
@@ -980,8 +992,7 @@ export const BrowserWorkspace: React.FC<BrowserWorkspaceProps> = ({
                 setHistoryIdx(nextIdx);
                 const target = history[nextIdx];
                 setUrlInput(target);
-                setActiveUrl(target);
-                void fetchExtractedAssets(target);
+                navigateTo(target, false);
               }}
               aria-label="Назад"
               className="flex h-9 w-9 items-center justify-center rounded-lg border border-[#E5E0D8] bg-[#F3EFE8] text-[#181615] disabled:opacity-40 dark:border-[#23262F] dark:bg-[#0D0E12] dark:text-[#F2EFE9]"
@@ -1007,7 +1018,8 @@ export const BrowserWorkspace: React.FC<BrowserWorkspaceProps> = ({
             <button
               type="button"
               onClick={() => {
-                setReloadNonce((n) => n + 1);
+                setWebviewLoading(true);
+                webviewRef.current?.reload();
                 void fetchExtractedAssets(activeUrl);
               }}
               aria-label="Обновить страницу"
@@ -1158,30 +1170,20 @@ export const BrowserWorkspace: React.FC<BrowserWorkspaceProps> = ({
       {/* Viewport Area */}
       {subMode === 'webpage' && (
         <div className="relative overflow-hidden rounded-xl border border-[#E5E0D8] bg-[#121318] dark:border-[#23262F]">
-          {iframeLoading && (
+          {webviewLoading && (
             <div className="pointer-events-none absolute inset-x-0 top-0 z-10 flex items-center gap-2 bg-[#121318]/90 px-4 py-2 text-xs text-[#F2EFE9]">
               <RefreshCw className="h-3.5 w-3.5 animate-spin text-[#D9381E]" />
               <span>Загрузка страницы манги...</span>
             </div>
           )}
-          <iframe
-            key={`${activeUrl}-${reloadNonce}`}
-            ref={iframeRef}
-            src={proxyIframeSrc}
-            title={pageTitle}
-            sandbox="allow-same-origin allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox"
-            onLoad={() => {
-              setIframeLoading(false);
-              iframeRef.current?.contentWindow?.postMessage(
-                {
-                  type: 'MANGAREADER_SET_PICKER',
-                  enabled: pickerActive && !snippingActive,
-                },
-                '*'
-              );
-            }}
-            className="h-[660px] w-full bg-[#121318]"
-          />
+          {React.createElement('webview' as any, {
+            ref: (element: HTMLElement | null) => { webviewRef.current = element as BrowserWebviewElement | null; },
+            src: '/api/browser/demo-manga',
+            partition: 'persist:mangareader',
+            title: pageTitle,
+            className: 'h-[660px] w-full bg-[#121318]',
+            style: { width: '100%', height: '100%', minHeight: '600px', display: 'flex' },
+          })}
 
           {snippingActive && (
             <div

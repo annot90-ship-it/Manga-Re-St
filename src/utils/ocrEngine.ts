@@ -328,7 +328,12 @@ function clusterAndSortBoxes(
           accBox = null;
         }
       }
-      accText += (accText ? ' ' : '') + box.text;
+      const nextText = box.text.trim();
+      if (accText.endsWith('-') && !accText.endsWith(' -') && /^\p{L}/u.test(nextText)) {
+        accText = accText.slice(0, -1) + nextText;
+      } else {
+        accText += (accText ? ' ' : '') + nextText;
+      }
       accConf += box.confidence;
       accCount++;
       accBox = accBox

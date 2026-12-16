@@ -503,51 +503,7 @@ export const ReaderWorkspace: React.FC<ReaderWorkspaceProps> = ({
       const cacheKey = `${page.id}:${lang}:${contrastRef.current}`;
       const background = Boolean(opts?.background);
 
-      const isTallStrip = !page.bubbles?.length && tileSet.totalHeight > 2800;
-
-      if (!isTallStrip) {
-        const cached = ocrCacheRef.current.get(cacheKey);
-        if (cached) return cached.groupedBlocks;
-
-        const existingTask = bandInFlightRef.current.get(cacheKey);
-        if (existingTask) return existingTask;
-
-        const task = (async () => {
-          if (!background) {
-            isScanningVisibleRef.current = true;
-            setIsScanning(true);
-            setScanProgress(0.12);
-          }
-          try {
-            const result = await runComicOcr({
-              canvas: tileSet,
-              page,
-              lang,
-              direction: dir,
-              mode: settingsRef.current.pipelineMode,
-              onProgress: (status, progress) => {
-                if (!background) {
-                  setScanStatus(status);
-                  setScanProgress(progress);
-                }
-              },
-            });
-            ocrCacheRef.current.set(cacheKey, result);
-            if (activePageRef.current?.id === page.id) {
-              setOcrResult(result);
-            }
-            return result.groupedBlocks;
-          } finally {
-            if (!background) {
-              isScanningVisibleRef.current = false;
-              setIsScanning(false);
-            }
-            bandInFlightRef.current.delete(cacheKey);
-          }
-        })();
-        bandInFlightRef.current.set(cacheKey, task);
-        return task;
-      }
+      // Live OCR always scans only the visible screen band.
 
       // Deduplicate concurrent scans on same strip
       const lockKey = `${cacheKey}:band`;
@@ -734,8 +690,8 @@ export const ReaderWorkspace: React.FC<ReaderWorkspaceProps> = ({
       void ensureOcrForRange(
         tileSet,
         page,
-        Math.max(0, visY0 - 100),
-        Math.min(tileSet.totalHeight, visY1 + 1400),
+        visY0,
+        visY1,
         { background: true }
       )
         .then(() => {
@@ -797,7 +753,7 @@ export const ReaderWorkspace: React.FC<ReaderWorkspaceProps> = ({
               onProgress: (label, percent) => {
                 setScanStatus(label);
                 setDownloadProgress({
-                  voiceId: 'Piper VITS',
+                  voiceId: 'Silero v5 RU',
                   loadedMb: percent,
                   totalMb: 100,
                   percent,
@@ -828,8 +784,8 @@ export const ReaderWorkspace: React.FC<ReaderWorkspaceProps> = ({
             blocks = await ensureOcrForRange(
               tileSet,
               page,
-              Math.max(0, visY0 - 80),
-              Math.min(tileSet.totalHeight, visY1 + 360)
+              visY0,
+              visY1
             );
           } catch (err) {
             setIsScanning(false);
@@ -851,17 +807,6 @@ export const ReaderWorkspace: React.FC<ReaderWorkspaceProps> = ({
             freshRange.visY1
           );
           pendingVisibleUnreadRef.current = Boolean(nextBlock);
-
-          // Kick off background look-ahead OCR for lower panels silently
-          if (freshRange.visY1 + 1500 <= tileSet.totalHeight + 1400) {
-            void ensureOcrForRange(
-              tileSet,
-              page,
-              freshRange.visY1,
-              Math.min(tileSet.totalHeight, freshRange.visY1 + 1500),
-              { background: true }
-            ).catch(() => {});
-          }
 
           if (!nextBlock) {
             setScanStatus(
@@ -1719,7 +1664,7 @@ export const ReaderWorkspace: React.FC<ReaderWorkspaceProps> = ({
             : downloadProgress
               ? `Подготовка встроенного голоса ${downloadProgress.voiceId} (локально): ${downloadProgress.percent}%`
               : synthesizingBlockId !== null
-                ? 'Синтез речи (Piper VITS)...'
+                ? 'Синтез речи (Silero)...'
                 : scanStatus}
         </div>
 
@@ -2209,8 +2154,8 @@ export const ReaderWorkspace: React.FC<ReaderWorkspaceProps> = ({
                   void ensureOcrForRange(
                     tileSet,
                     activePage,
-                    Math.max(0, visY0 - 60),
-                    Math.min(tileSet.totalHeight, visY1 + 1200),
+                    visY0,
+                    visY1,
                     { background: true }
                   ).catch(() => {});
                 }
