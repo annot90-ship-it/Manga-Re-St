@@ -99,6 +99,16 @@ for (const item of FILES) {
   await downloadIfMissing(item);
 }
 
+const tesseractWorker = path.join(ROOT, 'node_modules', 'tesseract.js', 'dist', 'worker.min.js');
+const tesseractCoreDir = path.join(ROOT, 'node_modules', 'tesseract.js-core');
+if (!fs.existsSync(tesseractWorker) || !fs.existsSync(tesseractCoreDir)) {
+  throw new Error('Tesseract.js worker/core assets are missing from node_modules.');
+}
+await fsp.mkdir(path.join(ROOT, 'public', 'tesseract'), { recursive: true });
+await fsp.copyFile(tesseractWorker, path.join(ROOT, 'public', 'tesseract', 'worker.min.js'));
+await fsp.cp(tesseractCoreDir, path.join(ROOT, 'public', 'tesseract-core'), { recursive: true });
+console.log('[ok] Tesseract worker and OCR core assets synced for offline use.');
+
 const ortDistDir = path.join(ROOT, 'node_modules', 'onnxruntime-web', 'dist');
 const ortPublicDir = path.join(ROOT, 'public', 'ort');
 const ortFiles = [
