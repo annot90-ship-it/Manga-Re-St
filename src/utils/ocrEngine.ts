@@ -1262,6 +1262,11 @@ export async function runComicOcr(params: {
           const collected: RawBox[] = [];
           for (let i = 0; i < page.bubbles.length; i++) {
             const bubble = page.bubbles[i];
+            if (regionY) {
+              const bubbleTop = bubble.y * srcH;
+              const bubbleBottom = (bubble.y + bubble.h) * srcH;
+              if (bubbleBottom <= regionY.y0 || bubbleTop >= regionY.y1) continue;
+            }
             onProgress?.(
               `Чтение облачка ${i + 1} из ${page.bubbles.length}...`,
               0.3 + ((i + 1) / page.bubbles.length) * 0.6
