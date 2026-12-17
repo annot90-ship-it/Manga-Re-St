@@ -300,19 +300,6 @@ export function App() {
     }
   };
 
-  const handleRestoreDemoSeries = () => {
-    setSeriesList((prev) => {
-      const existingIds = new Set(prev.map((s) => s.id));
-      const toAdd = DEMO_SERIES.filter((d) => !existingIds.has(d.id));
-      const merged = [...prev, ...toAdd];
-      if (!selectedSeriesId && merged[0]) {
-        setSelectedSeriesId(merged[0].id);
-        setPageIndex(0);
-      }
-      return merged;
-    });
-  };
-
   const handleSaveMediaItem = async (item: SavedMediaItem) => {
     await addSavedItem(item);
     setSavedItems((prev) => [item, ...prev.filter((p) => p.id !== item.id)]);
@@ -452,7 +439,6 @@ export function App() {
                 setPageIndex(progressMap[id] ?? 0);
               }}
               onDeleteSeries={handleDeleteSeries}
-              onRestoreDemoSeries={handleRestoreDemoSeries}
               pageIndex={pageIndex}
               onChangePage={(idx) => updateProgress(selectedSeriesId, idx)}
               progressMap={progressMap}
