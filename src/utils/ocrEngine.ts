@@ -59,7 +59,14 @@ async function getHotOcrWorker(lang: string): Promise<Worker> {
 
   const isBundledLang = lang === 'rus';
   const task = createWorker(lang, 1, {
-    ...(isBundledLang ? { langPath: '/tessdata' } : {}),
+    ...(isBundledLang
+      ? {
+          workerPath: '/tesseract/worker.min.js',
+          corePath: '/tesseract-core',
+          langPath: '/tessdata',
+          gzip: true,
+        }
+      : {}),
     logger: (m) => {
       const progressCb = activeProgressCallbacks.get(lang);
       if (!progressCb) return;
