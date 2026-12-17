@@ -75,7 +75,6 @@ interface ReaderWorkspaceProps {
   selectedSeriesId: string;
   onSelectSeries: (id: string) => void;
   onDeleteSeries: (id: string) => void;
-  onRestoreDemoSeries: () => void;
   pageIndex: number;
   onChangePage: (idx: number) => void;
   progressMap: Record<string, number>;
@@ -185,7 +184,6 @@ export const ReaderWorkspace: React.FC<ReaderWorkspaceProps> = ({
   selectedSeriesId,
   onSelectSeries,
   onDeleteSeries,
-  onRestoreDemoSeries,
   pageIndex,
   onChangePage,
   progressMap,
