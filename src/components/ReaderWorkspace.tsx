@@ -12,6 +12,8 @@ import {
   EyeOff,
   Film,
   Library,
+  Maximize2,
+  Minimize2,
   Pause,
   Play,
   RotateCcw,
@@ -241,6 +243,7 @@ export const ReaderWorkspace: React.FC<ReaderWorkspaceProps> = ({
   const [isPreparingReading, setIsPreparingReading] = useState(false);
   const [readMemoryCount, setReadMemoryCount] = useState(0);
   const [autoScrollActive, setAutoScrollActive] = useState(false);
+  const [isFullscreen, setIsFullscreen] = useState(false);
   const [autoScrollSpeed, setAutoScrollSpeed] = useState<'slow' | 'medium' | 'fast'>(
     'medium'
   );
@@ -436,6 +439,21 @@ export const ReaderWorkspace: React.FC<ReaderWorkspaceProps> = ({
       liveRecorderRef.current?.abort();
     };
   }, []);
+
+  useEffect(() => {
+    const syncFullscreen = () => setIsFullscreen(Boolean(document.fullscreenElement));
+    document.addEventListener('fullscreenchange', syncFullscreen);
+    return () => document.removeEventListener('fullscreenchange', syncFullscreen);
+  }, []);
+
+  const handleToggleFullscreen = async () => {
+    try {
+      if (document.fullscreenElement) await document.exitFullscreen();
+      else await document.documentElement.requestFullscreen();
+    } catch (err) {
+      setTtsError(err instanceof Error ? err.message : 'Не удалось включить полноэкранный режим.');
+    }
+  };
 
   // Live session recording timer
   useEffect(() => {
@@ -1127,14 +1145,8 @@ export const ReaderWorkspace: React.FC<ReaderWorkspaceProps> = ({
       lastTs = now;
 
       const vp = viewportRef.current;
-      // Pause smooth scroll gently while speaking or preparing visible OCR so text isn't skipped
-      const waitForSpeech =
-        liveReadingRef.current &&
-        (isSpeakingNowRef.current ||
-          isScanningVisibleRef.current ||
-          pendingVisibleUnreadRef.current);
-
-      if (vp && now >= pageTurnCooldownRef.current && !waitForSpeech) {
+      // Auto-scroll runs independently of OCR and speech synthesis.
+      if (vp && now >= pageTurnCooldownRef.current) {
         const maxScroll = Math.max(0, vp.scrollHeight - vp.clientHeight);
         if (vp.scrollTop < maxScroll - 1.5) {
           bottomReachedAt = null;
@@ -1592,6 +1604,14 @@ export const ReaderWorkspace: React.FC<ReaderWorkspaceProps> = ({
 
   const rightSidebarControls = activeSeries && activePage && (
     <div className="space-y-4">
+      <button
+        type="button"
+        onClick={() => void handleToggleFullscreen()}
+        className="flex w-full items-center justify-center gap-2 rounded-lg border border-[#E5E0D8] bg-[#F3EFE8] px-3 py-2 text-xs font-semibold text-[#181615] hover:bg-[#EBE6DC] dark:border-[#23262F] dark:bg-[#0D0E12] dark:text-[#F2EFE9]"
+      >
+        {isFullscreen ? <Minimize2 className="h-3.5 w-3.5" /> : <Maximize2 className="h-3.5 w-3.5" />}
+        <span>{isFullscreen ? 'Выйти из полного экрана' : 'Полноэкранный режим'}</span>
+      </button>
       {/* Live Reading & Recording Quick Card */}
       <div className="rounded-xl border border-[#E5E0D8] bg-[#FAF8F5] p-3.5 dark:border-[#23262F] dark:bg-[#15171E]">
         <div className="text-xs font-semibold text-[#181615] dark:text-[#F2EFE9]">
@@ -1929,7 +1949,7 @@ export const ReaderWorkspace: React.FC<ReaderWorkspaceProps> = ({
           Библиотека манги пуста
         </h2>
         <p className="mt-1.5 text-xs text-[#6B655E] dark:text-[#9CA3AF]">
-          Загрузите файлы с устройства или восстановите встроенные демо-главы.
+          Загрузите изображения манхвы с устройства, чтобы начать чтение.
         </p>
         <div className="mt-5 flex flex-wrap justify-center gap-3">
           <button
@@ -1939,13 +1959,6 @@ export const ReaderWorkspace: React.FC<ReaderWorkspaceProps> = ({
           >
             <Upload className="h-3.5 w-3.5" />
             <span>Добавить файлы</span>
-          </button>
-          <button
-            type="button"
-            onClick={onRestoreDemoSeries}
-            className="rounded-lg border border-[#E5E0D8] bg-[#F3EFE8] px-4 py-2 text-xs font-medium text-[#181615] hover:bg-[#EBE6DC] dark:border-[#23262F] dark:bg-[#0D0E12] dark:text-[#F2EFE9]"
-          >
-            Восстановить демо-главы
           </button>
         </div>
       </div>
