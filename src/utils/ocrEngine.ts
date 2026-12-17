@@ -177,7 +177,7 @@ function isValidComicText(text: string): boolean {
   if (!trimmed) return false;
   const letters = trimmed.match(/\p{L}/gu) ?? [];
   const alphanumeric = trimmed.match(/[\p{L}\p{N}]/gu) ?? [];
-  if (alphanumeric.length < 2) return false;
+  if (alphanumeric.length < 2 && !/^[SAА][+＋]$/i.test(trimmed)) return false;
 
   // Strip normal punctuation so short bubbles like "АХ..." or "ДА?!" are NOT rejected
   const nonSpace = trimmed.replace(/\s+/g, '');
@@ -227,7 +227,7 @@ function cleanLine(raw: string, mode: PipelineMode): string {
         const normalized = token.toLowerCase().replace(/^[^\p{L}]+|[^\p{L}]+$/gu, '');
         const letterCount = (normalized.match(/\p{L}/gu) ?? []).length;
         const digitCount = (normalized.match(/\p{N}/gu) ?? []).length;
-        return letterCount > 2 || digitCount > 0 || meaningfulShortTokens.has(normalized);
+        return letterCount > 2 || digitCount > 0 || /^[saа][+＋]$/i.test(token) || meaningfulShortTokens.has(normalized);
       })
       .join(' ');
 
