@@ -97,8 +97,6 @@ async function downloadIfMissing(item) {
 
 for (const item of FILES) {
   await downloadIfMissing(item);
-}for (const item of FILES) {
-  await downloadIfMissing(item.dest, item.url);
 }
 
 const ortDistDir = path.join(ROOT, 'node_modules', 'onnxruntime-web', 'dist');
