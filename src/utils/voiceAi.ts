@@ -160,6 +160,20 @@ export function analyzeDialogueLine(params: {
   const hasFirstPersonPronoun = FIRST_PERSON_PRONOUN_RE.test(cleanLower);
 
   if (mode === 'legacy') {
+    if (
+      isNarrationBox ||
+      frameKind === 'rect_box' ||
+      frameKind === 'dark_box' ||
+      frameKind === 'title_banner' ||
+      isHeaderCandidate
+    ) {
+      return {
+        gender: 'neutral',
+        emotion: 'narration',
+        confidence: 92,
+        reason: 'Текст вне облачка (диктор)',
+      };
+    }
     const hasF = words.some((w) =>
       LEGACY_FEMALE.has(w) ||
       FEMALE_STRONG.includes(w) ||
@@ -234,9 +248,8 @@ export function analyzeDialogueLine(params: {
     };
   }
 
-  // 3. Explicit header banners, dark boxes & rectangular caption frames -> Narrator unless direct 1st-person quote
-  const hasExplicitYaSelf = hasFirstPersonPronoun;
-  if (isExplicitNarrationFrame && !hasExplicitYaSelf) {
+  // 3. Any text outside a speech bubble is read by the narrator, including first-person captions.
+  if (isExplicitNarrationFrame) {
     const frameReason =
       frameKind === 'dark_box'
         ? 'Тёмная плашка повествования (рассказчик)'

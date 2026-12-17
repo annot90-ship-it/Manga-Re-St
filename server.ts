@@ -19,59 +19,26 @@ const currentDirname =
 const MODEL_DATA_DIR = process.env.MANGAREADER_DATA_DIR || currentDirname;
 const SILERO_MODELS_DIR = path.join(MODEL_DATA_DIR, '.silero-models');
 
-const SILERO_RELEASE_BASE =
-  'https://github.com/some1-in-here/silero-tts-onnx/releases/download/v0.5.0';
-const SILERO_RAW_DATA_BASE =
-  'https://raw.githubusercontent.com/some1-in-here/silero-tts-onnx/master/silero_onnx/data';
-
 const MAX_CHUNK_BYTES = 8 * 1024 * 1024;
 
-const ALLOWED_SILERO_FILES: Record<string, string> = {
-  'acoustic_v5_ru.onnx': `${SILERO_RELEASE_BASE}/acoustic_v5_ru.onnx`,
-  'vocoder_v5_ru.onnx': `${SILERO_RELEASE_BASE}/vocoder_v5_ru.onnx`,
-  'ngram_core.onnx': `${SILERO_RELEASE_BASE}/ngram_core.onnx`,
-  'ngrams.json': `${SILERO_RAW_DATA_BASE}/ngrams.json`,
-  'exceptions.json': `${SILERO_RAW_DATA_BASE}/exceptions.json`,
-};
+const ALLOWED_SILERO_FILES = new Set([
+  'acoustic_v5_ru.onnx',
+  'vocoder_v5_ru.onnx',
+  'ngram_core.onnx',
+  'ngrams.json',
+  'exceptions.json',
+]);
 
-const inFlightDownloads = new Map<string, Promise<void>>();
-
-async function ensureLocalModelFile(
-  filePath: string,
-  remoteUrl: string
-): Promise<void> {
-  if (fs.existsSync(filePath)) return;
-
-  const existing = inFlightDownloads.get(filePath);
-  if (existing) {
-    await existing;
-    return;
+async function ensureLocalModelFile(filePath: string): Promise<void> {
+  try {
+    const stat = await fsp.stat(filePath);
+    if (stat.isFile() && stat.size > 100) return;
+  } catch {
+    // Report the missing bundled file below.
   }
-
-  const downloadPromise = (async () => {
-    await fsp.mkdir(path.dirname(filePath), { recursive: true });
-    const response = await fetch(remoteUrl, { redirect: 'follow' });
-    if (!response.ok || !response.body) {
-      throw new Error(`Не удалось загрузить локальную модель: HTTP ${response.status}`);
-    }
-    const tmpPath = `${filePath}.tmp`;
-    const fileStream = fs.createWriteStream(tmpPath);
-    const bodyStream = Readable.fromWeb(
-      response.body as unknown as import('node:stream/web').ReadableStream
-    );
-    await new Promise<void>((resolve, reject) => {
-      bodyStream.pipe(fileStream);
-      bodyStream.on('error', reject);
-      fileStream.on('finish', resolve);
-      fileStream.on('error', reject);
-    });
-    await fsp.rename(tmpPath, filePath);
-  })().finally(() => {
-    inFlightDownloads.delete(filePath);
-  });
-
-  inFlightDownloads.set(filePath, downloadPromise);
-  await downloadPromise;
+  throw new Error(
+    `Офлайн-файл озвучки отсутствует: ${path.basename(filePath)}. Переустановите полную сборку MangaReader Studio.`
+  );
 }
 
 function isPrivateOrBlockedHost(hostname: string): boolean {
@@ -369,14 +336,13 @@ async function startServer() {
   // Silero model endpoints
   app.get('/api/silero-model/:file/meta', async (req: Request, res: Response) => {
     const filename = String(req.params.file || '');
-    const remoteUrl = ALLOWED_SILERO_FILES[filename];
-    if (!remoteUrl) {
+    if (!ALLOWED_SILERO_FILES.has(filename)) {
       res.status(404).json({ error: 'Запрошенный файл Silero не найден.' });
       return;
     }
     const localFile = path.join(SILERO_MODELS_DIR, filename);
     try {
-      await ensureLocalModelFile(localFile, remoteUrl);
+      await ensureLocalModelFile(localFile);
       const stat = await fsp.stat(localFile);
       res.json({
         filename,
@@ -393,15 +359,14 @@ async function startServer() {
 
   app.get('/api/silero-model/:file', async (req: Request, res: Response) => {
     const filename = String(req.params.file || '');
-    const remoteUrl = ALLOWED_SILERO_FILES[filename];
-    if (!remoteUrl) {
+    if (!ALLOWED_SILERO_FILES.has(filename)) {
       res.status(404).json({ error: 'Запрошенный файл Silero не найден.' });
       return;
     }
     const localFile = path.join(SILERO_MODELS_DIR, filename);
     const isJson = filename.endsWith('.json');
     try {
-      await ensureLocalModelFile(localFile, remoteUrl);
+      await ensureLocalModelFile(localFile);
       const stat = await fsp.stat(localFile);
       if (isJson) {
         res.setHeader('Content-Length', String(stat.size));
@@ -1094,7 +1059,7 @@ async function startServer() {
     let refererHeader = `${parsed.origin}/`;
     if (rawRef) {
       try {
-        refererHeader = `${validateExternalUrl(rawRef).origin}/`;
+        refererHeader = validateExternalUrl(rawRef).href;
       } catch {
         // fallback to asset origin
       }

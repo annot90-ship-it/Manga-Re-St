@@ -381,7 +381,7 @@ async function ensureSileroBundle(
 export async function warmUpSilero(
   onProgress?: (info: SileroProgressInfo) => void
 ): Promise<void> {
-  await ensureSileroBundle(onProgress).catch(() => null);
+  await ensureSileroBundle(onProgress);
 }
 
 // ---------- Russian Text Normalization (Abbreviations + Numbers + Stray Latin) ----------
@@ -605,18 +605,27 @@ function expandRussianNumbers(input: string): string {
     // Numeric minus sign (not hyphenated range)
     .replace(/(^|[^\d.,\p{L}])-(?=\d)/gu, '$1минус ');
 
-  out = out.replace(/\d+(?:[.,]\d+)?/g, (token) => {
-    const norm = token.replace(',', '.');
-    if (norm.includes('.')) {
-      const [whole, frac] = norm.split('.');
+  // OCR can split thousands with spaces or preserve comma/dot thousands groups.
+  out = out.replace(/(?<![\p{L}\d])\d{1,3}(?:[ \u00a0]\d{3})+(?![\p{L}\d])/gu, (token) =>
+    intToRussianWords(Number(token.replace(/[ \u00a0]/g, '')))
+  );
+  out = out.replace(/(?<![\p{L}\d])\d{1,3}(?:[.,]\d{3})+(?![\p{L}\d])/gu, (token) =>
+    intToRussianWords(Number(token.replace(/[.,]/g, '')))
+  );
+
+  out = out.replace(/(?<![\p{L}\d])\d+(?:[.,]\d+)?(?![\p{L}\d])/gu, (token) => {
+    const decimalSeparator = Math.max(token.lastIndexOf(','), token.lastIndexOf('.'));
+    if (decimalSeparator >= 0) {
+      const whole = token.slice(0, decimalSeparator);
+      const fraction = token.slice(decimalSeparator + 1);
       const wholeWords = intToRussianWords(Number(whole));
-      const fracWords = frac
+      const fractionWords = fraction
         .split('')
-        .map((d) => ONES_M[Number(d)] ?? d)
+        .map((digit) => ONES_M[Number(digit)] ?? digit)
         .join(' ');
-      return `${wholeWords} целых ${fracWords}`;
+      return wholeWords + ' целых ' + fractionWords;
     }
-    return intToRussianWords(Number(norm));
+    return intToRussianWords(Number(token));
   });
 
   return out;

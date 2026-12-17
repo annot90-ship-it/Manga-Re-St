@@ -283,7 +283,7 @@ function mergeDualPassBoxes(primary: RawBox[], secondary: RawBox[]): RawBox[] {
       if (candScore > existScore + 5) {
         merged[overlapIdx] = {
           ...cand,
-          isNarrationBox: cand.isNarrationBox || existing.isNarrationBox,
+          isNarrationBox: existing.isNarrationBox || (!existing.frameKind && cand.isNarrationBox),
           frameKind: existing.frameKind ?? cand.frameKind,
           roiGroupId: existing.roiGroupId ?? cand.roiGroupId,
           isHeaderCandidate: existing.isHeaderCandidate || cand.isHeaderCandidate,
@@ -621,6 +621,48 @@ interface TextRoiCandidate {
   x1: number;
   y1: number;
   isDarkBox: boolean;
+}
+
+function isLikelyIllustrationRegion(
+  canvas: HTMLCanvasElement,
+  x0: number,
+  y0: number,
+  x1: number,
+  y1: number
+): boolean {
+  const width = Math.max(1, x1 - x0);
+  const height = Math.max(1, y1 - y0);
+  const padding = Math.max(8, Math.round(Math.min(width, height) * 0.2));
+  const left = Math.max(0, Math.floor(x0 - padding));
+  const top = Math.max(0, Math.floor(y0 - padding));
+  const right = Math.min(canvas.width, Math.ceil(x1 + padding));
+  const bottom = Math.min(canvas.height, Math.ceil(y1 + padding));
+  const cropWidth = right - left;
+  const cropHeight = bottom - top;
+  if (cropWidth < 12 || cropHeight < 12) return false;
+
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return false;
+  const pixels = ctx.getImageData(left, top, cropWidth, cropHeight).data;
+  const step = Math.max(2, Math.floor(Math.min(cropWidth, cropHeight) / 32));
+  const palette = new Set<number>();
+  let colorfulPixels = 0;
+  let samples = 0;
+
+  for (let y = 0; y < cropHeight; y += step) {
+    for (let x = 0; x < cropWidth; x += step) {
+      const offset = (y * cropWidth + x) * 4;
+      const red = pixels[offset];
+      const green = pixels[offset + 1];
+      const blue = pixels[offset + 2];
+      const chroma = Math.max(red, green, blue) - Math.min(red, green, blue);
+      if (chroma >= 48) colorfulPixels++;
+      palette.add(((red >> 5) << 6) | ((green >> 5) << 3) | (blue >> 5));
+      samples++;
+    }
+  }
+
+  return samples >= 18 && colorfulPixels / samples >= 0.28 && palette.size >= 24;
 }
 
 /**
@@ -1325,6 +1367,13 @@ export async function runComicOcr(params: {
                 srcH
               );
 
+              if (
+                prepared.frameKind === 'speech' &&
+                isLikelyIllustrationRegion(normalCanvas, roi.x0, roi.y0, roi.x1, roi.y1)
+              ) {
+                continue;
+              }
+
               // Cropped speech bubbles and title/header regions use single-block recognition.
               await worker.setParameters({ tessedit_pageseg_mode: PSM.SINGLE_BLOCK });
               const roiRes = await Promise.race([
@@ -1390,33 +1439,42 @@ export async function runComicOcr(params: {
             }
           }
 
-          // Run the slower whole-slice sweep only when targeted ROIs found no text.
+          // Full-slice OCR supplements bubble ROIs so standalone captions/chat text is found too.
           const passA: RawBox[] = [];
-          if (roiBoxes.length === 0) {
-            await worker.setParameters({ tessedit_pageseg_mode: PSM.SPARSE_TEXT });
-            const sparseRes = await Promise.race([
-              worker.recognize(normalCanvas, {}, { blocks: true }),
-              timeoutPromise(12000),
-            ]);
-            for (const block of sparseRes.data.blocks ?? []) {
-              for (const para of block.paragraphs) {
-                for (const line of para.lines) {
-                  const cleaned = cleanLine(line.text, mode);
-                  if (!isValidComicText(cleaned)) continue;
-                  if (line.confidence < 34) continue;
-                  const y0Doc = Math.max(0, offsetY + Math.round(line.bbox.y0 / scale));
-                  passA.push({
-                    text: cleaned,
-                    confidence: line.confidence,
-                    isHeaderCandidate: y0Doc < Math.min(220, srcH * 0.12),
-                    bbox: {
-                      x0: Math.max(0, Math.round(line.bbox.x0 / scale)),
-                      y0: y0Doc,
-                      x1: Math.min(srcW, Math.round(line.bbox.x1 / scale)),
-                      y1: Math.min(srcH, offsetY + Math.round(line.bbox.y1 / scale)),
-                    },
-                  });
-                }
+          await worker.setParameters({ tessedit_pageseg_mode: PSM.SPARSE_TEXT });
+          const sparseRes = await Promise.race([
+            worker.recognize(normalCanvas, {}, { blocks: true }),
+            timeoutPromise(12000),
+          ]);
+          for (const block of sparseRes.data.blocks ?? []) {
+            for (const para of block.paragraphs) {
+              for (const line of para.lines) {
+                const cleaned = cleanLine(line.text, mode);
+                if (!isValidComicText(cleaned)) continue;
+                if (line.confidence < 34) continue;
+                if (
+                  isLikelyIllustrationRegion(
+                    normalCanvas,
+                    line.bbox.x0,
+                    line.bbox.y0,
+                    line.bbox.x1,
+                    line.bbox.y1
+                  )
+                ) continue;
+                const y0Doc = Math.max(0, offsetY + Math.round(line.bbox.y0 / scale));
+                passA.push({
+                  text: cleaned,
+                  confidence: line.confidence,
+                  isNarrationBox: true,
+                  frameKind: 'rect_box',
+                  isHeaderCandidate: y0Doc < Math.min(220, srcH * 0.12),
+                  bbox: {
+                    x0: Math.max(0, Math.round(line.bbox.x0 / scale)),
+                    y0: y0Doc,
+                    x1: Math.min(srcW, Math.round(line.bbox.x1 / scale)),
+                    y1: Math.min(srcH, offsetY + Math.round(line.bbox.y1 / scale)),
+                  },
+                });
               }
             }
           }

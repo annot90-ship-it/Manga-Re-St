@@ -85,7 +85,12 @@ export const SavedMediaView: React.FC<SavedMediaViewProps> = ({
   }, [items, filter, searchQuery]);
 
   const getDownloadExtension = (item: SavedMediaItem) => {
-    if (item.kind === 'image') return 'png';
+    if (item.kind === 'image') {
+      const subtype = item.blob.type.split('/')[1]?.toLowerCase();
+      if (subtype === 'jpeg') return 'jpg';
+      if (subtype && ['png', 'webp', 'avif'].includes(subtype)) return subtype;
+      return 'png';
+    }
     if (item.kind === 'audio') return 'wav';
     return 'webm';
   };

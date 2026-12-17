@@ -9,6 +9,7 @@ import {
   Camera,
   Check,
   Crop,
+  Download,
   Film,
   Globe,
   Images,
@@ -75,6 +76,7 @@ type BrowserSubMode = 'webpage' | 'images' | 'video' | 'bookmarks';
 interface BrowserWebviewElement extends HTMLElement {
   getWebContentsId(): number;
   getURL(): string;
+  executeJavaScript(code: string, userGesture?: boolean): Promise<unknown>;
   loadURL(url: string): Promise<void>;
   reload(): void;
 }
@@ -94,13 +96,13 @@ const BrowserWorkspaceContent: React.FC<BrowserWorkspaceProps> = ({
   onAddCapturedPageToLibrary,
 }) => {
   const [subMode, setSubMode] = useState<BrowserSubMode>('webpage');
-  const [urlInput, setUrlInput] = useState('demo://manga');
-  const [activeUrl, setActiveUrl] = useState('demo://manga');
-  const [history, setHistory] = useState<string[]>(['demo://manga']);
+  const [urlInput, setUrlInput] = useState('https://mangalib.me');
+  const [activeUrl, setActiveUrl] = useState('https://mangalib.me');
+  const [history, setHistory] = useState<string[]>(['https://mangalib.me']);
   const [historyIdx, setHistoryIdx] = useState(0);
   const historyRef = useRef(history);
   const historyIdxRef = useRef(historyIdx);
-  const [pageTitle, setPageTitle] = useState('Демо-портал веб-манги');
+  const [pageTitle, setPageTitle] = useState('MangaLib');
 
   // Persistent Bookmarks state
   const [bookmarks, setBookmarks] = useState<BrowserBookmark[]>(() => loadBookmarks());
@@ -119,6 +121,7 @@ const BrowserWorkspaceContent: React.FC<BrowserWorkspaceProps> = ({
   const [pageError, setPageError] = useState<string | null>(null);
   const [extractedImages, setExtractedImages] = useState<ExtractedImageItem[]>([]);
   const [extractedVideos, setExtractedVideos] = useState<ExtractedVideoItem[]>([]);
+  const [isSavingChapterImages, setIsSavingChapterImages] = useState(false);
 
   // Capture & crop tools
   const [snippingActive, setSnippingActive] = useState(false);
@@ -320,7 +323,7 @@ const BrowserWorkspaceContent: React.FC<BrowserWorkspaceProps> = ({
 
   useEffect(() => {
     void fetchExtractedAssets(activeUrl);
-  }, []);
+  }, [activeUrl]);
 
   useEffect(() => {
     if (!webviewLoading) return;
@@ -474,6 +477,73 @@ const BrowserWorkspaceContent: React.FC<BrowserWorkspaceProps> = ({
       setErrorMsg(
         err instanceof Error ? err.message : 'Не удалось захватить изображение.'
       );
+    }
+  };
+
+  const handleSaveChapterImages = async () => {
+    if (isSavingChapterImages) return;
+    const view = webviewRef.current;
+    if (!view || !webviewReady) {
+      setErrorMsg('Дождитесь загрузки страницы манги перед сохранением главы.');
+      return;
+    }
+
+    setIsSavingChapterImages(true);
+    setErrorMsg(null);
+    let savedCount = 0;
+    try {
+      const currentUrl = view.getURL() || activeUrl;
+      const domImages = await view.executeJavaScript("(() => {\n  const seen = new Set();\n  return Array.from(document.querySelectorAll('img')).map((img) => {\n    const raw = img.currentSrc ||\n      img.getAttribute('data-src') ||\n      img.getAttribute('data-original') ||\n      img.getAttribute('data-lazy-src') ||\n      img.getAttribute('data-url') ||\n      img.getAttribute('src') || '';\n    if (!raw || /^(data:|blob:)/i.test(raw)) return null;\n    let url;\n    try { url = new URL(raw, location.href).href; } catch { return null; }\n    const width = Math.max(img.naturalWidth || 0, Number(img.getAttribute('width')) || 0, img.clientWidth || 0);\n    const height = Math.max(img.naturalHeight || 0, Number(img.getAttribute('height')) || 0, img.clientHeight || 0);\n    const hint = [img.className || '', img.id || '', img.alt || '', url].join(' ').toLowerCase();\n    const pageHint = /reader[-_ ]?(image|page)|chapter[-_ ]?(image|page)|manga[-_ ]?(image|page)|comic[-_ ]?(image|page)|\\/(chapter|page|pages)\\//i.test(hint);\n    return { url, alt: img.alt || '', width, height, pageHint };\n  }).filter((item) => {\n    if (!item || !/^https?:\\/\\//i.test(item.url)) return false;\n    if (/\\.(svg|gif|ico)(?:$|\\?)/i.test(item.url)) return false;\n    return (item.width >= 180 && item.height >= 220) || item.pageHint;\n  }).filter((item) => {\n    if (seen.has(item.url)) return false;\n    seen.add(item.url);\n    return true;\n  }).map(({ url, alt }) => ({ url, alt }));\n})()");
+      const domList = Array.isArray(domImages)
+        ? domImages as { url: string; alt?: string }[]
+        : [];
+      const candidates = domList.length > 0
+        ? domList
+        : extractedImages.map((item) => ({
+            url: new URL(item.url, currentUrl).href,
+            alt: item.alt,
+          }));
+      if (candidates.length === 0) {
+        throw new Error('На странице не найдены изображения главы. Прокрутите главу, чтобы загрузить изображения, и повторите сохранение.');
+      }
+
+      setStatusMessage('Сохранение изображений главы: 0 из ' + candidates.length + '...');
+      for (let index = 0; index < candidates.length; index++) {
+        const candidate = candidates[index];
+        try {
+          const assetUrl = '/api/browser/asset?url=' +
+            encodeURIComponent(candidate.url) +
+            '&ref=' + encodeURIComponent(currentUrl);
+          const response = await fetch(assetUrl);
+          if (!response.ok) continue;
+          const blob = await response.blob();
+          if (!blob.type.startsWith('image/') || blob.size < 1024) continue;
+
+          await onSaveMediaItem({
+            id: 'chapter-page-' + Date.now() + '-' + index,
+            kind: 'image',
+            title: (pageTitle || 'Манга') + ' · Страница ' + (index + 1),
+            sourceUrl: candidate.url,
+            createdAt: Date.now(),
+            sizeBytes: blob.size,
+            mimeType: blob.type,
+            blob,
+          });
+          savedCount++;
+          setStatusMessage('Сохранение изображений главы: ' + savedCount + ' из ' + candidates.length + '...');
+        } catch {
+          // Continue saving the remaining chapter pages if one CDN asset is unavailable.
+        }
+      }
+
+      if (savedCount === 0) {
+        throw new Error('Не удалось сохранить изображения главы. Сайт мог заблокировать загрузку изображений.');
+      }
+      setStatusMessage('Сохранено страниц главы: ' + savedCount + ' из ' + candidates.length + '. Они находятся в разделе «Сохранённые».');
+    } catch (err: unknown) {
+      setErrorMsg(err instanceof Error ? err.message : 'Не удалось сохранить изображения главы.');
+    } finally {
+      setIsSavingChapterImages(false);
     }
   };
 
@@ -1091,6 +1161,16 @@ const BrowserWorkspaceContent: React.FC<BrowserWorkspaceProps> = ({
           >
             {liveCaptureActive ? <Square className="h-3.5 w-3.5 shrink-0" /> : <ScanText className="h-3.5 w-3.5 shrink-0" />}
             <span>Авточтение экрана (Live) · {liveCaptureActive ? 'Пауза' : 'Старт'}</span>
+          </button>
+
+          <button
+            type="button"
+            disabled={isSavingChapterImages || !webviewReady}
+            onClick={() => void handleSaveChapterImages()}
+            className="flex items-center gap-2 rounded-lg bg-[#D9381E] px-3 py-2 text-xs font-semibold text-white transition-colors hover:bg-[#B82D17] disabled:cursor-wait disabled:opacity-60"
+          >
+            <Download className="h-3.5 w-3.5 shrink-0" />
+            <span>{isSavingChapterImages ? 'Сохранение страниц главы...' : 'Сохранить изображения главы'}</span>
           </button>
 
           <button

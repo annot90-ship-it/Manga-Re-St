@@ -54,12 +54,14 @@ import {
   findQuietGutterY,
   inventBubblesForPage,
   runComicOcr,
+  warmUpOcrWorker,
 } from '../utils/ocrEngine';
 import {
   prefetchBlockWav,
   speakBlocks,
   speakSingleBlockAwaitable,
   stopAllSpeech,
+  warmUpAllVoices,
   type TtsProgressInfo,
 } from '../utils/ttsEngine';
 import type { EmotionTone, SpeakerGender } from '../utils/voiceAi';
@@ -236,6 +238,7 @@ export const ReaderWorkspace: React.FC<ReaderWorkspaceProps> = ({
 
   // Live Play/Pause auto-reading + Auto-scroll + Live Video+Audio recording
   const [liveReadingActive, setLiveReadingActive] = useState(false);
+  const [isPreparingReading, setIsPreparingReading] = useState(false);
   const [readMemoryCount, setReadMemoryCount] = useState(0);
   const [autoScrollActive, setAutoScrollActive] = useState(false);
   const [autoScrollSpeed, setAutoScrollSpeed] = useState<'slow' | 'medium' | 'fast'>(
@@ -301,6 +304,11 @@ export const ReaderWorkspace: React.FC<ReaderWorkspaceProps> = ({
   const pendingVisibleUnreadRef = useRef(false);
   const activeLiveBlockRef = useRef<OcrGroupedBlock | null>(null);
   const pageTurnCooldownRef = useRef<number>(0);
+  const fullPageOcrRef = useRef<{
+    pageId: string;
+    cacheKey: string;
+    result: OcrRunResult;
+  } | null>(null);
 
   const ocrCacheRef = useRef<Map<string, OcrRunResult>>(new Map());
   const scannedBandsRef = useRef<Map<string, { y0: number; y1: number }[]>>(
@@ -375,6 +383,7 @@ export const ReaderWorkspace: React.FC<ReaderWorkspaceProps> = ({
     activeLiveBlockRef.current = null;
     isSpeakingNowRef.current = false;
     pendingVisibleUnreadRef.current = false;
+    fullPageOcrRef.current = null;
     ocrCacheRef.current.clear();
     scannedBandsRef.current.clear();
     ocrCacheOrderRef.current.clear();
@@ -761,7 +770,13 @@ export const ReaderWorkspace: React.FC<ReaderWorkspaceProps> = ({
   useEffect(() => {
     const tileSet = tileSetRef.current;
     const page = activePage;
-    if (!tileSet || !page || renderedTiles.length === 0) return;
+    if (
+      !liveReadingRef.current ||
+      !tileSet ||
+      !page ||
+      renderedTiles.length === 0 ||
+      fullPageOcrRef.current?.pageId === page.id
+    ) return;
 
     const timer = window.setTimeout(() => {
       const { visY0, visY1 } = getVisibleCanvasYRange();
@@ -804,10 +819,21 @@ export const ReaderWorkspace: React.FC<ReaderWorkspaceProps> = ({
         return visiblePart >= Math.min(18, bHeight * 0.45);
       });
 
-      return {
-        current: visibleUnread[0] ?? null,
-        upcoming: visibleUnread.slice(1, 3),
-      };
+      // Start a phrase only when its bubble reaches the central reading band.
+      const viewportHeight = Math.max(1, visY1 - visY0);
+      const centerTop = visY0 + viewportHeight * 0.38;
+      const centerBottom = visY0 + viewportHeight * 0.70;
+      const centeredUnread = visibleUnread.filter((block) => {
+        if (!block.bbox) return true;
+        const blockCenter = (block.bbox.y0 + block.bbox.y1) / 2;
+        return blockCenter >= centerTop && blockCenter <= centerBottom;
+      });
+      const nextBlock = centeredUnread[0] ?? null;
+      const upcoming = nextBlock
+        ? visibleUnread.filter((block) => block.id > nextBlock.id).slice(0, 2)
+        : [];
+
+      return { current: nextBlock, upcoming };
     },
     []
   );
@@ -838,12 +864,17 @@ export const ReaderWorkspace: React.FC<ReaderWorkspaceProps> = ({
           const { visY0, visY1 } = getVisibleCanvasYRange();
           let blocks: OcrGroupedBlock[] = [];
           try {
-            blocks = await ensureOcrForRange(
-              tileSet,
-              page,
-              visY0,
-              visY1
-            );
+            const fullPageScan = fullPageOcrRef.current;
+            if (fullPageScan?.pageId === page.id) {
+              blocks = fullPageScan.result.groupedBlocks;
+            } else {
+              blocks = await ensureOcrForRange(
+                tileSet,
+                page,
+                visY0,
+                visY1
+              );
+            }
           } catch (err) {
             setIsScanning(false);
             isScanningVisibleRef.current = false;
@@ -986,7 +1017,7 @@ export const ReaderWorkspace: React.FC<ReaderWorkspaceProps> = ({
     void runLoop();
   }, [ensureOcrForRange, getVisibleCanvasYRange, pickNextVisibleUnreadBlock]);
 
-  const handleToggleLiveReading = () => {
+  const handleToggleLiveReading = async () => {
     if (liveReadingActive) {
       setLiveReadingActive(false);
       liveReadingRef.current = false;
@@ -997,11 +1028,80 @@ export const ReaderWorkspace: React.FC<ReaderWorkspaceProps> = ({
       isSpeakingNowRef.current = false;
       pendingVisibleUnreadRef.current = false;
       setScanStatus('Озвучка на паузе');
-    } else {
-      setTtsError(null);
+      return;
+    }
+
+    if (isPreparingReading) return;
+    const tileSet = tileSetRef.current;
+    const page = activePageRef.current;
+    if (!tileSet || !page) return;
+
+    setIsPreparingReading(true);
+    setIsScanning(true);
+    setScanProgress(0.02);
+    setTtsError(null);
+    try {
+      setScanStatus('Подготовка локальных голосов и русского OCR...');
+      await Promise.all([
+        warmUpOcrWorker(ocrLangRef.current),
+        warmUpAllVoices({
+          voiceProfiles: voiceProfilesRef.current,
+          onProgress: (label, percent) => {
+            setScanStatus(label);
+            setScanProgress(percent / 100);
+          },
+        }),
+      ]);
+
+      const pageCacheKey =
+        page.id + ':' + ocrLangRef.current + ':' + contrastRef.current + ':' + settingsRef.current.pipelineMode;
+      let pageResult: OcrRunResult | null =
+        fullPageOcrRef.current?.cacheKey === pageCacheKey
+          ? fullPageOcrRef.current.result
+          : null;
+
+      if (!pageResult) {
+        setScanStatus('Распознавание всей страницы...');
+        pageResult = await runComicOcr({
+          canvas: tileSet,
+          page,
+          lang: ocrLangRef.current,
+          direction: directionRef.current,
+          mode: settingsRef.current.pipelineMode,
+          onProgress: (status, progress) => {
+            setScanStatus(status);
+            setScanProgress(progress);
+          },
+        });
+        if (activePageRef.current?.id !== page.id) return;
+        fullPageOcrRef.current = { pageId: page.id, cacheKey: pageCacheKey, result: pageResult };
+        const cacheKey = page.id + ':' + ocrLangRef.current + ':' + contrastRef.current;
+        touchOcrCacheKey(cacheKey);
+        ocrCacheRef.current.set(cacheKey, pageResult);
+      }
+
+      if (activePageRef.current?.id !== page.id) return;
+      setOcrResult(pageResult);
+      if (pageResult.groupedBlocks.length === 0) {
+        setScanStatus('На всей странице не найдено подходящих реплик для озвучки.');
+        return;
+      }
+
+      setScanProgress(1);
+      setScanStatus(
+        'Вся страница распознана: ' +
+          pageResult.groupedBlocks.length +
+          ' блоков. Прокручивайте страницу — чтение начнётся, когда реплика дойдёт до центра экрана.'
+      );
       setLiveReadingActive(true);
       liveReadingRef.current = true;
       kickLiveReadingLoop();
+    } catch (err) {
+      setTtsError(err instanceof Error ? err.message : 'Не удалось подготовить офлайн-чтение страницы.');
+      setScanStatus('Подготовка чтения завершилась ошибкой.');
+    } finally {
+      setIsPreparingReading(false);
+      setIsScanning(false);
     }
   };
 
@@ -1200,6 +1300,11 @@ export const ReaderWorkspace: React.FC<ReaderWorkspaceProps> = ({
       touchOcrCacheKey(cacheKey);
       ocrCacheRef.current.set(cacheKey, result);
       setOcrResult(result);
+      fullPageOcrRef.current = {
+        pageId: activePage.id,
+        cacheKey: activePage.id + ':' + ocrLang + ':' + contrastPreview + ':' + settings.pipelineMode,
+        result,
+      };
       setIsScanning(false);
 
       if (result.groupedBlocks.length === 0) {
@@ -1497,6 +1602,7 @@ export const ReaderWorkspace: React.FC<ReaderWorkspaceProps> = ({
           <div className="flex gap-2">
             <button
               type="button"
+              disabled={isPreparingReading}
               onClick={handleToggleLiveReading}
               className={`flex flex-1 items-center justify-center gap-1.5 rounded-lg px-3 py-2 text-xs font-semibold transition-colors ${
                 liveReadingActive
@@ -1512,7 +1618,7 @@ export const ReaderWorkspace: React.FC<ReaderWorkspaceProps> = ({
               ) : (
                 <>
                   <Play className="h-3.5 w-3.5" />
-                  <span>{readMemoryCount > 0 ? 'Продолжить звук' : 'Начать озвучку'}</span>
+                  <span>{isPreparingReading ? 'Подготовка страницы...' : readMemoryCount > 0 ? 'Продолжить звук' : 'Начать озвучку'}</span>
                 </>
               )}
             </button>
@@ -2004,6 +2110,7 @@ export const ReaderWorkspace: React.FC<ReaderWorkspaceProps> = ({
               {/* Standalone Live Sound Play / Pause Button */}
               <button
                 type="button"
+                disabled={isPreparingReading}
                 onClick={handleToggleLiveReading}
                 className={`flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold whitespace-nowrap transition-colors ${
                   liveReadingActive
@@ -2019,7 +2126,7 @@ export const ReaderWorkspace: React.FC<ReaderWorkspaceProps> = ({
                 ) : (
                   <>
                     <Play className="h-3.5 w-3.5" />
-                    <span>{readMemoryCount > 0 ? 'Продолжить' : 'Озвучивать'}</span>
+                    <span>{isPreparingReading ? 'Подготовка...' : readMemoryCount > 0 ? 'Продолжить' : 'Озвучивать'}</span>
                   </>
                 )}
               </button>
