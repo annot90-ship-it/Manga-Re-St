@@ -1295,24 +1295,23 @@ export const ReaderWorkspace: React.FC<ReaderWorkspaceProps> = ({
     setScanProgress(0.06);
 
     try {
-      const result = await runComicOcr({
-        canvas: tileSetRef.current,
-        page: activePage,
-        lang: ocrLang,
-        direction,
-        mode: settings.pipelineMode,
-        onProgress: (status, progress) => {
-          setScanStatus(status);
-          setScanProgress(progress);
-        },
-      });
-      const cacheKey = `${activePage.id}:${ocrLang}:${contrastPreview}`;
+      const pageToScan = activePage;
+      const tileSet = tileSetRef.current;
+      const cacheKey = `${pageToScan.id}:${ocrLang}:${contrastPreview}`;
+      await ensureOcrForRange(tileSet, pageToScan, 0, tileSet.totalHeight);
+      if (activePageRef.current?.id !== pageToScan.id) return;
+      const result = ocrCacheRef.current.get(cacheKey) || {
+        lines: [],
+        groupedBlocks: [],
+        elapsedMs: 0,
+        warnings: [],
+        modeUsed: settings.pipelineMode,
+      };
       touchOcrCacheKey(cacheKey);
-      ocrCacheRef.current.set(cacheKey, result);
       setOcrResult(result);
       fullPageOcrRef.current = {
-        pageId: activePage.id,
-        cacheKey: activePage.id + ':' + ocrLang + ':' + contrastPreview + ':' + settings.pipelineMode,
+        pageId: pageToScan.id,
+        cacheKey: pageToScan.id + ':' + ocrLang + ':' + contrastPreview + ':' + settings.pipelineMode,
         result,
       };
       setIsScanning(false);
@@ -1388,6 +1387,34 @@ export const ReaderWorkspace: React.FC<ReaderWorkspaceProps> = ({
         setDownloadProgress(null);
       },
     });
+  };
+
+  const handleRemoveQueueBlock = (blockId: number) => {
+    setOcrResult((prev) => {
+      if (!prev) return prev;
+      const remaining = prev.groupedBlocks
+        .filter((block) => block.id !== blockId)
+        .map((block, index) => ({ ...block, id: index + 1 }));
+      const lines = prev.lines
+        .filter((line) => {
+          const removed = prev.groupedBlocks.find((block) => block.id === blockId);
+          return !removed?.bbox || !boxesOverlapVertical(removed.bbox, line.bbox);
+        })
+        .map((line) => {
+          const matched = remaining.find((block) => block.bbox && boxesOverlapVertical(block.bbox, line.bbox));
+          return { ...line, bubbleGroup: matched?.id ?? line.bubbleGroup };
+        });
+      return { ...prev, groupedBlocks: remaining, lines };
+    });
+  };
+
+  const handleClearQueue = () => {
+    stopAllSpeech();
+    setSpeakingBlockId(null);
+    setSynthesizingBlockId(null);
+    activeLiveBlockRef.current = null;
+    setOcrResult((prev) => prev ? { ...prev, lines: [], groupedBlocks: [] } : prev);
+    fullPageOcrRef.current = null;
   };
 
   const handleOverrideBlockGender = (blockId: number, nextGender: SpeakerGender) => {
@@ -1862,6 +1889,14 @@ export const ReaderWorkspace: React.FC<ReaderWorkspaceProps> = ({
       <div className="rounded-xl border border-[#E5E0D8] bg-[#FAF8F5] p-3.5 dark:border-[#23262F] dark:bg-[#15171E]">
         <div className="flex items-center justify-between text-xs font-semibold text-[#181615] dark:text-[#F2EFE9]">
           <span>Очередь реплик ({ocrResult?.groupedBlocks.length ?? 0})</span>
+          <button
+            type="button"
+            onClick={handleClearQueue}
+            disabled={!ocrResult?.groupedBlocks.length}
+            className="rounded-md px-2 py-1 text-[10px] font-medium text-[#D9381E] hover:bg-[#D9381E]/10 disabled:opacity-40"
+          >
+            Очистить очередь
+          </button>
           {readMemoryCount > 0 && (
             <span className="font-mono-tabular text-[11px] font-normal text-[#6B655E] dark:text-[#9CA3AF]">
               Прочитано: {readMemoryCount}
@@ -1896,14 +1931,25 @@ export const ReaderWorkspace: React.FC<ReaderWorkspaceProps> = ({
                       #{block.id} · {GENDER_BADGE_LABELS[block.gender]}
                       {alreadyRead ? ' · прочитано' : ''}
                     </span>
-                    <button
-                      type="button"
-                      onClick={() => handleSpeakSingleBlock(block)}
-                      className="flex items-center gap-1 text-[11px] font-semibold text-[#D9381E] hover:underline"
-                    >
-                      <Play className="h-3 w-3" />
-                      <span>Озвучить</span>
-                    </button>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => handleSpeakSingleBlock(block)}
+                        className="flex items-center gap-1 text-[11px] font-semibold text-[#D9381E] hover:underline"
+                      >
+                        <Play className="h-3 w-3" />
+                        <span>Озвучить</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleRemoveQueueBlock(block.id)}
+                        aria-label={`Удалить реплику ${block.id}`}
+                        title="Удалить реплику"
+                        className="rounded p-1 text-[#6B655E] hover:bg-[#D9381E]/10 hover:text-[#D9381E]"
+                      >
+                        <Trash2 className="h-3 w-3" />
+                      </button>
+                    </div>
                   </div>
                   <div className="mt-0.5 text-[10px] text-[#6B655E] dark:text-[#9CA3AF]">
                     Интонация: {EMOTION_LABELS[block.emotion]}
