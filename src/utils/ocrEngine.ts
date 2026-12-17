@@ -1367,13 +1367,7 @@ export async function runComicOcr(params: {
                 srcH
               );
 
-              if (
-                prepared.frameKind === 'speech' &&
-                isLikelyIllustrationRegion(normalCanvas, roi.x0, roi.y0, roi.x1, roi.y1)
-              ) {
-                continue;
-              }
-
+              // Keep colored comic bubbles eligible for OCR; text validation filters artwork noise.
               // Cropped speech bubbles and title/header regions use single-block recognition.
               await worker.setParameters({ tessedit_pageseg_mode: PSM.SINGLE_BLOCK });
               const roiRes = await Promise.race([
@@ -1452,15 +1446,6 @@ export async function runComicOcr(params: {
                 const cleaned = cleanLine(line.text, mode);
                 if (!isValidComicText(cleaned)) continue;
                 if (line.confidence < 34) continue;
-                if (
-                  isLikelyIllustrationRegion(
-                    normalCanvas,
-                    line.bbox.x0,
-                    line.bbox.y0,
-                    line.bbox.x1,
-                    line.bbox.y1
-                  )
-                ) continue;
                 const y0Doc = Math.max(0, offsetY + Math.round(line.bbox.y0 / scale));
                 passA.push({
                   text: cleaned,
